@@ -14,12 +14,12 @@ from openrlhf_agent.utils.types import Action, Message, ToolCall
 from .protocol import (
     ACTION_TOOL,
     CONTROL_HZ,
+    CONTROL_STEP_LIMITS,
     MAX_HOLD_STEPS,
     MAX_ROTATION_RAD,
     MAX_TRANSLATION_M,
     PRIVILEGED_FEEDBACK_TOOL,
     TOOL_NAME,
-    get_control_step_limit,
     validate_target,
 )
 
@@ -80,7 +80,7 @@ class LiberoClient:
             "task_id": task_id,
             "init_state_id": init_state_id,
             "seed": seed,
-            "max_control_steps": get_control_step_limit(suite),
+            "max_control_steps": CONTROL_STEP_LIMITS.get(suite, 80),
         }
         self.http = httpx.AsyncClient(
             base_url=base_url,

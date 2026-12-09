@@ -82,10 +82,6 @@ PRIVILEGED_FEEDBACK_TOOL = {
 }
 
 
-def get_control_step_limit(suite: str) -> int:
-    return CONTROL_STEP_LIMITS.get(suite, 80)
-
-
 def validate_target(arguments, measured_pose):
     """Check motion limits and return the normalized target orientation."""
     if not 1 <= arguments["steps"] <= MAX_HOLD_STEPS:

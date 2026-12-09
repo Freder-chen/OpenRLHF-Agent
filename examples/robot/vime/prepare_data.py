@@ -9,7 +9,7 @@ SUITES = {
     "libero_spatial": 10,
     "libero_object": 10,
     "libero_goal": 10,
-    "libero_10": 10,
+    # "libero_10": 10,
 }
 
 

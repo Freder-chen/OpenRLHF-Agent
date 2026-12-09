@@ -17,7 +17,6 @@ from openrlhf_agent.utils.types import Message
 
 from examples.robot.eval import COMPACT_AFTER_TOKENS
 from examples.robot.libero.client import LiberoClient, LiberoEnvironment, format_system_prompt
-from examples.robot.libero.protocol import get_control_step_limit
 
 
 def parse_args() -> argparse.Namespace:
@@ -55,15 +54,15 @@ def print_message(message: Message) -> None:
 
 async def main() -> None:
     args = parse_args()
-    control_limit = get_control_step_limit(args.suite)
+    client = LiberoClient(
+        suite=args.suite,
+        task_id=args.task_id,
+        init_state_id=args.init_state_id,
+        base_url=args.env_url,
+    )
     environment = LiberoEnvironment(
-        client=LiberoClient(
-            suite=args.suite,
-            task_id=args.task_id,
-            init_state_id=args.init_state_id,
-            base_url=args.env_url,
-        ),
-        system_prompt=format_system_prompt(None, control_limit),
+        client=client,
+        system_prompt=format_system_prompt(None, client.config["max_control_steps"]),
     )
     if args.backend == "vllm":
         backend = VLLMBackend(
