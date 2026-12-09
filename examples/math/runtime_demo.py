@@ -1,7 +1,8 @@
 import asyncio
 
-from openrlhf_agent.model import Qwen3Protocol, VLLMCompletionBackend
-from openrlhf_agent.agentkit import AgentRuntime
+from openrlhf_agent.model import Qwen3Protocol, VLLMBackend
+from openrlhf_agent.agentkit import AgentSession
+from openrlhf_agent.runtime import AgentRuntime
 from openrlhf_agent.agentkit.environments import SingleTurnEnvironment
 
 
@@ -19,16 +20,16 @@ You are a helpful assistant.
 
 async def main() -> None:
     agent_runtime = AgentRuntime(
-        backend=VLLMCompletionBackend(
+        backend=VLLMBackend(
             model="qwen3",
             base_url="http://localhost:8009",
             api_key="empty",
             protocol=Qwen3Protocol(enable_thinking=True),
         ),
-        environment=SingleTurnEnvironment(system_prompt=EVAL_SYSTEM_PROMPT),
+        session=AgentSession(environment=SingleTurnEnvironment(system_prompt=EVAL_SYSTEM_PROMPT)),
     )
     messages = [{"role": "user", "content": "1+1=?"}]
-    async for message in agent_runtime.run_steps(messages):
+    async for message in agent_runtime.run(messages):
         print(message)
 
 

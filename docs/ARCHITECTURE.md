@@ -1,35 +1,52 @@
 # Architecture
 
-OpenRLHF-Agent separates model communication, model-specific formatting, rollout state, and environment behavior.
+## Components
 
-## Core Components
+```text
+AgentRuntime -> Backend
+            -> AgentSession -> Environment -> Tool
+                            -> RewardPipeline (optional)
+                            -> AgentRollout[]
+```
 
 | Component | Responsibility |
 |---|---|
-| `AgentRuntime` | Runs the model-environment loop |
-| `AgentSession` | Stores conversation history, applies environment actions, and computes optional rewards |
-| `Environment` | Defines the system prompt, tools, transitions, step limit, and terminal condition |
-| `ActionBackend` | Sends structured messages to a model API and returns an `Action` |
-| `CompletionBackend` | Sends token IDs to a completion API and owns its `CompletionProtocol` |
-| `CompletionProtocol` | Renders structured messages and parses generated text |
+| `AgentRollout` | Records one context segment: initial messages and action/observation snapshots. |
+| `AgentSession` | Owns an environment task, executes actions, computes rewards, and manages rollouts and compaction. |
+| `AgentRuntime` | Combines a backend and session to run inference and stream messages. |
+| `Environment` / `Tool` | Execute actions, provide current context and feedback, and determine termination. |
+| `RewardPipeline` | Computes optional process and final rewards. |
 
-An `Action` is the protocol-independent assistant output: text, reasoning, tool calls, or a parse error. An `Observation` contains the assistant action, environment feedback, step index, and terminal state.
+`openrlhf_agent.runtime` depends on `agentkit`, not the reverse. Session does not call a model; Rollout only records data.
 
-## Rollout Paths
+## Execution
 
-`AgentRuntime` selects one of two paths:
+- `session.reset(question=None)` resets the environment and starts a rollout with environment context and optional task input.
+- `session.step(action)` executes an `Action`, records its `Observation`, and returns `(observation, reward)`.
+- `runtime.run(messages=None)` always starts a new task, then repeats: generate an action, step the session, yield assistant and environment `Message` snapshots. `run_final()` returns the last assistant text.
 
-- `ActionBackend` sends structured messages and returns an `Action`. OpenAI Chat Completions and Responses use this path.
-- `CompletionBackend` uses its `CompletionProtocol` to render messages into text and ordered images, tokenizes the text, generates exact token IDs, and parses the generated text into an `Action`. vLLM and SGLang use this path.
+`session.current_rollout.messages` is the active model context. `session.history.messages` reconstructs the full task history without repeated prefixes or generated summaries.
 
-Both paths pass the `Action` to `AgentSession`. The completion path appends sampled token IDs unchanged and renders only new feedback; generated text is parsed but never retokenized.
+`Environment.context_messages()` reads current instructions and state without I/O or mutation. Session uses it for reset and compaction.
 
-## Environments and Rewards
+Callers serialize session operations and own backend/environment cleanup. Errors propagate to the caller.
 
-`Environment.reset()` returns the initial messages. `Environment.step(action)` returns feedback messages and `done`. The environment owns its step count and terminal decision.
+## Model interfaces
 
-- `SingleTurnEnvironment` ends after one assistant reply.
-- `FunctionCallEnvironment` runs independent tools concurrently and returns errors as feedback so the model can retry.
-- `RobotEnvironment` delegates tools to a robot client and runs them sequentially because each action changes the next observation.
+- `Backend.generate(messages, ...) -> (Action, context_tokens)`: shared by `OpenAIChatBackend`, `OpenAIResponsesBackend`, and `VLLMBackend`.
+- `VLLMBackend.generate_tokens(...) -> GenerationResult`: native generation preserving exact token IDs and optional aligned logprobs.
+- `CompletionProtocol`: renders prompts and incremental feedback, and parses generated text into actions.
 
-`AgentSession` appends each action and its feedback to history. An optional `RewardPipeline` applies process rewards to non-terminal steps and result rewards to the terminal step.
+Runtime keeps response IDs and context counts per run; backends do not own conversation state. `context_tokens` counts the latest generation's input plus output, excluding subsequent environment feedback. `None` means unknown.
+
+Training can drive Session and CompletionProtocol directly, retaining sampled token IDs instead of re-tokenizing generated text.
+
+## Context compaction
+
+`compact_after_tokens=None` disables automatic compaction. For active tasks, Runtime checks the latest known context count after a completed step and before the next generation; it is not cumulative usage.
+
+1. Session builds a summary request from the current context.
+2. Runtime generates text with the same tools, `tool_choice="none"`, and no response chain.
+3. `session.compact(summary)` starts a new rollout with **environment context → task input → summary**. Runtime clears its response chain.
+
+Compaction preserves task history, environment state, and the global step count. Invalid summaries raise an error without replacing the old rollout. Manual stepping does not generate summaries.

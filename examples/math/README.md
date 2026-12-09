@@ -28,12 +28,10 @@ bash examples/math/openrlhf/train.sh
 
 ## VIME training
 
-The VIME example uses one 8-GPU node for Megatron training and one 8-GPU node for rollout. Adjust the paths in `vime/prepare.sh` and `vime/train.sh`, then run:
+The VIME example uses one 8-GPU node for Megatron training and one 8-GPU node for rollout. The scripts expect VIME at `/root/vime` and Megatron at `/root/Megatron-LM-vime`.
 
 ```bash
 conda activate vime
 bash examples/math/vime/prepare.sh
 bash examples/math/vime/train.sh
 ```
-
-Preparation converts the model to a Megatron checkpoint and the ArxivMath dataset to VIME JSONL. Re-running it reuses the existing model checkpoint. Training output and TensorBoard logs are written to `exp/Qwen3-4B-Thinking-ArxivMath-vime/`.

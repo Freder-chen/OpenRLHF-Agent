@@ -23,7 +23,7 @@ def _raise_exception(message: str) -> NoReturn:
 _JINJA_ENV = Environment(autoescape=False, trim_blocks=True, lstrip_blocks=True)
 _JINJA_ENV.globals["raise_exception"] = _raise_exception
 _JINJA_ENV.policies["json.dumps_kwargs"] = {
-    **_JINJA_ENV.policies.get("json.dumps_kwargs", {}),
+    **_JINJA_ENV.policies["json.dumps_kwargs"],
     "ensure_ascii": False,
     "sort_keys": False,
 }
@@ -156,13 +156,6 @@ class CompletionProtocol(ABC):
             images=feedback.images,
         )
 
+    @abstractmethod
     def parse_action(self, text: str) -> Action:
         """Parse generated assistant text into an action."""
-
-        action = self._parse_action(text)
-        action.raw_text = text
-        return action
-
-    @abstractmethod
-    def _parse_action(self, text: str) -> Action:
-        """Implement model-specific action parsing."""

@@ -37,6 +37,7 @@ CKPT_ARGS=(
 
 # Generate 32 prompts x 8 answers, then train on all 256 answers.
 ROLLOUT_ARGS=(
+  --rollout-function-path vime.rollout.fully_async_rollout.generate_rollout_fully_async
   --prompt-data "$TRAIN_DATA"
   --input-key prompt
   --label-key label
@@ -46,7 +47,6 @@ ROLLOUT_ARGS=(
   --num-epoch 1
   --rollout-batch-size 32
   --over-sampling-batch-size 64
-  --partial-rollout
   --n-samples-per-prompt 8
   --rollout-max-context-len 128000
   --rollout-max-response-len 128000
@@ -96,6 +96,7 @@ OPTIMIZER_ARGS=(
 VLLM_ARGS=(
   --rollout-num-gpus 8
   --rollout-num-gpus-per-engine 1
+  --vllm-server-concurrency 32
   --vllm-max-model-len 128000
   --vllm-gpu-memory-utilization 0.9
   # Suppress noisy Uvicorn access logs such as the periodic GET /health probes.

@@ -17,12 +17,16 @@ class Action:
     reasoning_content: Optional[str] = None
     error: Optional[str] = None
     raw_text: Optional[str] = field(default=None, repr=False)
+    response_id: Optional[str] = field(default=None, repr=False)
 
     def to_message(self) -> Message:
         """Convert the action into an assistant message."""
 
         if self.raw_text is not None and self.error and not self.tool_calls:
-            return Message(role="assistant", content=self.raw_text)
+            return Message(
+                role="assistant",
+                content=self.raw_text,
+            )
 
         return Message(
             role="assistant",
@@ -34,14 +38,8 @@ class Action:
 
 @dataclass
 class Observation:
-    """Outcome produced after applying an action to the environment."""
+    """Environment feedback after an action, without the assistant message."""
 
     step_index: int
-    feedback_messages: List[Message] = field(default_factory=list)
+    environment_messages: List[Message] = field(default_factory=list)
     done: bool = False
-
-    @property
-    def environment_messages(self) -> List[Message]:
-        """Return environment messages without the leading assistant action."""
-
-        return self.feedback_messages[1:]

@@ -21,6 +21,7 @@ openrlhf_agent.egg-info/
 # Installer logs
 pip-log.txt
 pip-delete-this-directory.txt
+*.log
 
 # Testing / coverage
 .coverage
@@ -42,6 +43,7 @@ Thumbs.db
 .ipynb_checkpoints/
 
 # Model / training outputs
+/data/
 checkpoints/
 outputs/
 logs/

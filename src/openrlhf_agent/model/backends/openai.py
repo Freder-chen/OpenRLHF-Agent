@@ -9,7 +9,7 @@ from typing import Any, Sequence
 
 from openai import AsyncOpenAI
 
-from openrlhf_agent.model.backends.base import ActionBackend
+from openrlhf_agent.model.backends.base import Backend
 from openrlhf_agent.utils.types import Action, ToolCall
 
 
@@ -33,6 +33,7 @@ def _image_url(part: Mapping[str, Any]) -> tuple[Any, Any]:
 def _to_chat_content(
     content: str | list[dict[str, Any]] | None,
 ) -> str | list[dict[str, Any]] | None:
+    """Normalize text and images for chat requests."""
     if not isinstance(content, list):
         return content
 
@@ -73,22 +74,18 @@ def _to_responses_content(
     return converted
 
 
-class OpenAIChatBackend(ActionBackend):
+class OpenAIChatBackend(Backend):
     """Generate actions through OpenAI's Chat Completions API."""
 
     def __init__(
         self,
         *,
-        model: str,
-        api_key: str,
         base_url: str | None = None,
+        api_key: str,
+        request: Mapping[str, Any],
         timeout: float = 600.0,
-        extra_body: Mapping[str, Any] | None = None,
-        tool_choice: Any = "auto",
     ) -> None:
-        self.model = model
-        self.extra_body = dict(extra_body) if extra_body is not None else {}
-        self.tool_choice = tool_choice
+        self.request = dict(request)
         self.client = AsyncOpenAI(
             base_url=base_url,
             api_key=api_key,
@@ -99,16 +96,22 @@ class OpenAIChatBackend(ActionBackend):
         self,
         messages: Sequence[dict[str, Any]],
         *,
-        tools: Sequence[dict[str, Any]] | None = None,
+        tools: Sequence[dict[str, Any]] = (),
+        tool_choice: str | None = None,
+        previous_response_id: str | None = None,
         max_tokens: int | None = None,
-    ) -> Action:
-        # Convert the shared message format to Chat Completions messages.
+    ) -> tuple[Action, int | None]:
+        if previous_response_id is not None:
+            raise ValueError("Chat Completions does not support previous_response_id")
+
+        # Prepare messages without changing the rollout history.
         request_messages: list[dict[str, Any]] = []
         for source in messages:
             message = source.copy()
-            if isinstance(message.get("content"), list):
+            if "content" in message:
                 message["content"] = _to_chat_content(message["content"])
 
+            # Tool arguments are JSON strings in the request.
             if calls := message.get("tool_calls"):
                 message["tool_calls"] = [
                     {
@@ -127,41 +130,37 @@ class OpenAIChatBackend(ActionBackend):
                 ]
             request_messages.append(message)
 
+        # Send the prepared messages to the model.
         request: dict[str, Any] = {
-            "model": self.model,
+            **self.request,
             "messages": request_messages,
-            "max_completion_tokens": max_tokens,
-            "extra_body": self.extra_body,
+            "tools": list(tools),
         }
-        if tools:
-            request.update(
-                {
-                    "tools": tools,
-                    "tool_choice": self.tool_choice,
-                }
-            )
+        if tool_choice is not None:
+            request["tool_choice"] = tool_choice
+        if max_tokens is not None:
+            request["max_completion_tokens"] = max_tokens
 
         response = await self.client.chat.completions.create(**request)
         message = response.choices[0].message
 
+        # Read assistant text, reasoning, and tool calls.
         content = message.content or message.refusal
         reasoning = getattr(message, "reasoning", None) or getattr(
             message, "reasoning_content", None
         )
 
         calls: list[ToolCall] = []
+        error = None
         for call in message.tool_calls or []:
             try:
                 arguments = json.loads(call.function.arguments)
             except json.JSONDecodeError:
-                return Action(
-                    content=content,
-                    reasoning_content=reasoning,
-                    error=(
-                        f"Malformed tool arguments for {call.function.name}: "
-                        f"invalid JSON: {call.function.arguments}"
-                    ),
+                error = (
+                    f"Malformed tool arguments for {call.function.name}: "
+                    f"invalid JSON: {call.function.arguments}"
                 )
+                break
             calls.append(
                 ToolCall(
                     call_id=call.id,
@@ -172,9 +171,10 @@ class OpenAIChatBackend(ActionBackend):
 
         return Action(
             content=content,
-            tool_calls=calls or None,
+            tool_calls=None if error else calls or None,
             reasoning_content=reasoning,
-        )
+            error=error,
+        ), response.usage.total_tokens if response.usage is not None else None
 
     async def aclose(self) -> None:
         """Close the underlying HTTP connection pool."""
@@ -193,22 +193,18 @@ class OpenAIChatBackend(ActionBackend):
         await self.aclose()
 
 
-class OpenAIResponsesBackend(ActionBackend):
+class OpenAIResponsesBackend(Backend):
     """Generate actions through OpenAI's Responses API."""
 
     def __init__(
         self,
         *,
-        model: str,
-        api_key: str,
         base_url: str | None = None,
+        api_key: str,
+        request: Mapping[str, Any],
         timeout: float = 600.0,
-        reasoning_effort: str | None = None,
-        tool_choice: Any = "auto",
     ) -> None:
-        self.model = model
-        self.reasoning_effort = reasoning_effort
-        self.tool_choice = tool_choice
+        self.request = dict(request)
         self.client = AsyncOpenAI(
             base_url=base_url,
             api_key=api_key,
@@ -219,9 +215,11 @@ class OpenAIResponsesBackend(ActionBackend):
         self,
         messages: Sequence[dict[str, Any]],
         *,
-        tools: Sequence[dict[str, Any]] | None = None,
+        tools: Sequence[dict[str, Any]] = (),
+        tool_choice: str | None = None,
+        previous_response_id: str | None = None,
         max_tokens: int | None = None,
-    ) -> Action:
+    ) -> tuple[Action, int | None]:
         input_items: list[dict[str, Any]] = []
         for message in messages:
             content = _to_responses_content(message.get("content"))
@@ -252,28 +250,28 @@ class OpenAIResponsesBackend(ActionBackend):
             )
 
         request: dict[str, Any] = {
-            "model": self.model,
+            **self.request,
             "input": input_items,
-            "max_output_tokens": max_tokens,
+            "tools": [
+                {**tool["function"], "type": "function"}
+                for tool in tools
+            ],
+            "previous_response_id": previous_response_id,
+            "store": True,
         }
-        if self.reasoning_effort is not None:
-            request["reasoning"] = {"effort": self.reasoning_effort}
-        if tools:
-            request.update(
-                {
-                    "tools": [
-                        {**tool["function"], "type": "function"} for tool in tools
-                    ],
-                    "tool_choice": self.tool_choice,
-                }
-            )
+        if tool_choice is not None:
+            request["tool_choice"] = tool_choice
+        if max_tokens is not None:
+            request["max_output_tokens"] = max_tokens
 
-        output = (await self.client.responses.create(**request)).output
+        response = await self.client.responses.create(**request)
+        if not response.id:
+            raise RuntimeError("Responses API returned no response ID for continuation")
         content_messages: list[str] = []
         reasoning_items: list[str] = []
         calls: list[ToolCall] = []
         error = None
-        for item in output:
+        for item in response.output:
             if item.type == "reasoning":
                 reasoning_text = "".join(
                     part.text for part in (item.content or item.summary)
@@ -297,6 +295,9 @@ class OpenAIResponsesBackend(ActionBackend):
                         f"invalid JSON: {item.arguments}"
                     )
                     continue
+                if not isinstance(arguments, dict):
+                    error = f"Tool arguments for {item.name} must be a JSON object."
+                    continue
                 calls.append(
                     ToolCall(
                         call_id=item.call_id,
@@ -310,7 +311,8 @@ class OpenAIResponsesBackend(ActionBackend):
             tool_calls=None if error else calls or None,
             reasoning_content="\n".join(reasoning_items) or None,
             error=error,
-        )
+            response_id=response.id if error is None else None,
+        ), response.usage.total_tokens if response.usage is not None else None
 
     async def aclose(self) -> None:
         """Close the underlying HTTP connection pool."""

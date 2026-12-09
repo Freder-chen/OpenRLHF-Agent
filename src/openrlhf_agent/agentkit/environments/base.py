@@ -47,10 +47,22 @@ class Environment(ABC):
         tool = self.tools[call.name]
         return await tool.call(call.arguments or {})
 
-    async def reset(self) -> list[Message]:
-        """Reset one rollout and return its initial messages."""
+    async def reset(self) -> None:
+        """Reset one environment task without constructing messages."""
 
         self.step_index = 0
+
+    def validate_action(self, action: Action) -> None:
+        """Optionally reject an action before execution with a validation error."""
+
+    def should_stop(self) -> bool:
+        """Report supplemental stopping conditions, including after reset."""
+
+        return False
+
+    def context_messages(self) -> list[Message]:
+        """Return instructions and current context after reset, without performing I/O."""
+
         return [Message(role="system", content=self.system_prompt)]
 
     @abstractmethod

@@ -1,78 +1,64 @@
-"""HTTP client and tools for one LIBERO simulator session."""
+"""LIBERO simulator client and agent environment."""
 
 from __future__ import annotations
 
 import json
-import math
 from typing import Any
 from uuid import uuid4
 
 import httpx
 
-from openrlhf_agent.utils.types import Message, ToolCall
+from openrlhf_agent.agentkit.environments import RobotEnvironment
+from openrlhf_agent.utils.types import Action, Message, ToolCall
+
+from .protocol import (
+    ACTION_TOOL,
+    CONTROL_HZ,
+    MAX_HOLD_STEPS,
+    MAX_ROTATION_RAD,
+    MAX_TRANSLATION_M,
+    PRIVILEGED_FEEDBACK_TOOL,
+    TOOL_NAME,
+    get_control_step_limit,
+    validate_target,
+)
 
 
-ACTION_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "act",
-        "description": "Move the end effector relative to its current pose, control the gripper, and return camera views and task status.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "move_m": {
-                    "type": "array",
-                    "minItems": 3,
-                    "maxItems": 3,
-                    "description": "World-frame displacement [dx, dy, dz] in meters with a maximum length of 0.3 m. +x moves forward; -x moves backward. +y moves to the robot's left; -y moves to the robot's right. +z moves up; -z moves down.",
-                    "items": {"type": "number", "minimum": -0.3, "maximum": 0.3},
-                },
-                "rotate_rad": {
-                    "type": "array",
-                    "minItems": 3,
-                    "maxItems": 3,
-                    "description": "World-frame rotation vector [rx, ry, rz] with a maximum angle of 1 radian. The vector direction is the axis, its length is the angle, and positive values follow the right-hand rule.",
-                    "items": {"type": "number", "minimum": -1.0, "maximum": 1.0},
-                },
-                "gripper": {
-                    "type": "string",
-                    "enum": ["open", "close"],
-                    "description": "Command applied to the gripper throughout the motion.",
-                },
-            },
-            "required": ["move_m", "rotate_rad", "gripper"],
-            "additionalProperties": False,
-        },
-    },
-}
+LIBERO_SYSTEM_PROMPT = """
+You control a Franka Panda using its fixed external RGB view, wrist RGB view and synchronized proprioception.
+Complete the task within {max_control_steps} physical control steps{turn_limit}.
+Check the scene and measured pose after each motion.
 
-PRIVILEGED_FEEDBACK_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "privileged_feedback",
-        "description": "Training only. Calling this tool incurs a penalty, so use it only when necessary. Returns the target position, gripper contact, and goal offset.",
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
-}
+The action and measured EEF pose both locate the Panda grip_site.
+Coordinates are metres in the fixed robot base (+x forward, +y left, +z up).
+The absolute unit quaternion is [w,x,y,z] and maps grip_site axes into the base.
+For each pad, center = center_at_zero_m + axis_per_positive_qpos * finger_qpos_m, in grip_site coordinates.
+The two measured joints are ordered left, right. gripper_closed=true commands closing and false commands opening.
+Gripper opening is the measured finger joint separation in metres.
+
+Camera poses map optical coordinates (+X right, +Y down, +Z forward before image flips) into the named parent.
+The external camera is relative to the base and the wrist camera to grip_site.
+Use the EEF pose accompanying that image to place the wrist view in the base.
+For optical coordinates [X,Y,Z], the supplied signed JPEG intrinsics project [X/Z,Y/Z,1] to pixel [u,v,1], with (0,0) at the top-left pixel center.
+A pixel gives a ray. Assess depth using both views, visible geometry and motion feedback.
+
+Each action turn calls execute_eef_target exactly once with one absolute pose, gripper command, steps and a short reason.
+Choose 1–{max_hold_steps} steps at {control_hz} Hz.
+The target must be within {max_translation_m} m and {max_rotation_rad} rad of the latest measured EEF pose.
+The controller tracks the same target on every step. Shorter holds give earlier visual feedback. Motion may fall short.
+Check measured pose, finger opening and RGB before deciding whether a grasp or placement succeeded.
+Simulation pauses during inference. Invalid calls use one turn and zero control steps.
+A history-summary request requires text only.
+""".strip()
 
 
-def validate_action(arguments: dict) -> None:
-    if set(arguments) != {"move_m", "rotate_rad", "gripper"}:
-        raise ValueError("act requires exactly move_m, rotate_rad, and gripper")
-    if arguments["gripper"] not in ("open", "close"):
-        raise ValueError("gripper must be open or close")
-
-    validate_vector("move_m", arguments["move_m"], 0.3)
-    validate_vector("rotate_rad", arguments["rotate_rad"], 1.0)
-
-
-def validate_vector(name: str, values: object, max_length: float) -> None:
-    if not isinstance(values, list) or len(values) != 3:
-        raise ValueError(f"{name} must contain 3 numbers")
-    if any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) for value in values):
-        raise ValueError(f"{name} must contain 3 finite numbers")
-    if math.hypot(*values) > max_length:
-        raise ValueError(f"{name} length must not exceed {max_length}")
+def format_system_prompt(max_steps: int | None, max_control_steps: int) -> str:
+    return LIBERO_SYSTEM_PROMPT.format(
+        turn_limit=f" and {max_steps} action turns" if max_steps is not None else "",
+        max_control_steps=max_control_steps, control_hz=CONTROL_HZ,
+        max_hold_steps=MAX_HOLD_STEPS, max_translation_m=MAX_TRANSLATION_M,
+        max_rotation_rad=MAX_ROTATION_RAD,
+    )
 
 
 class LiberoClient:
@@ -83,17 +69,26 @@ class LiberoClient:
         *,
         suite: str,
         task_id: int,
-        init_state_id: int,
+        init_state_id: int | None = None,
+        seed: int | None = None,
         base_url: str = "http://127.0.0.1:8010",
         privileged_feedback: bool = False,
     ) -> None:
         self.session_id = uuid4().hex
-        self.config = {
+        self.config: dict[str, Any] = {
             "suite": suite,
             "task_id": task_id,
             "init_state_id": init_state_id,
+            "seed": seed,
+            "max_control_steps": get_control_step_limit(suite),
         }
-        self.http = httpx.AsyncClient(base_url=base_url, timeout=None)
+        self.http = httpx.AsyncClient(
+            base_url=base_url,
+            timeout=None,
+            trust_env=False,
+            limits=httpx.Limits(max_keepalive_connections=0),
+        )
+        self.calibration: dict[str, Any] | None = None
         self.task_description: str | None = None
         self.observation: dict[str, Any] | None = None
         self.tools = [ACTION_TOOL]
@@ -105,17 +100,19 @@ class LiberoClient:
     def success(self) -> bool:
         return bool(self.observation and self.observation["success"])
 
-    @staticmethod
+    @property
+    def done(self) -> bool:
+        if self.observation is None:
+            return False
+        return self.success or self.observation["control_steps"] >= self.config["max_control_steps"]
+
     def format_observation(
+        self,
         observation: dict[str, Any],
         *,
         task_description: str | None = None,
     ) -> list[dict[str, Any]]:
         content = [
-            {
-                "type": "text",
-                "text": f"Task completed: {'yes' if observation['success'] else 'no'}",
-            },
             {
                 "type": "text",
                 "text": f'\nGripper opening: {observation["gripper_opening_m"]} m',
@@ -132,12 +129,26 @@ class LiberoClient:
             },
         ]
         if task_description is not None:
-            content.insert(0, {"type": "text", "text": f"Task: {task_description}\n"})
+            context = f"Task: {task_description}\nInstallation calibration: {json.dumps(self.calibration)}"
+            content.insert(0, {"type": "text", "text": context})
+        state = {
+            name: observation[name]
+            for name in ("ee_position_m", "ee_quaternion_wxyz", "finger_qpos_m", "control_steps", "max_control_steps")
+            if name in observation and observation[name] is not None
+        }
+        if state:
+            content.insert(0, {"type": "text", "text": json.dumps(state)})
         return content
 
-    async def new(self) -> list[Message]:
-        self.task_description = await self._request("new", self.config)
+    async def new(self) -> None:
+        session = await self._request("new", self.config)
+        self.task_description = session["task"]
+        self.calibration = session["calibration"]
         self.observation = await self._request("observe", {})
+
+    def context_messages(self) -> list[Message]:
+        """Render the task and latest cached observation without simulator requests."""
+
         return [
             Message(
                 role="user",
@@ -153,9 +164,8 @@ class LiberoClient:
         call: ToolCall,
     ) -> str | list[dict[str, Any]]:
         arguments = call.arguments or {}
-        if call.name == "act":
-            validate_action(arguments)
-            await self._request("act", arguments)
+        if call.name == TOOL_NAME:
+            await self._request(TOOL_NAME, arguments)
             self.observation = await self._request("observe", {})
             return self.format_observation(self.observation)
 
@@ -177,6 +187,7 @@ class LiberoClient:
                 await self._request("close", {})
         finally:
             self.task_description = None
+            self.calibration = None
             self.observation = None
             await self.http.aclose()
 
@@ -185,8 +196,46 @@ class LiberoClient:
         method: str,
         params: dict[str, Any],
     ) -> Any:
-        response = await self.http.post(f"/sessions/{self.session_id}/{method}", json=params)
-        payload = response.json()
+        response = await self.http.post(
+            f"/sessions/{self.session_id}/{method}",
+            json=params,
+        )
+        try:
+            payload = response.json()
+        except json.JSONDecodeError:
+            raise RuntimeError(
+                f"Simulator returned HTTP {response.status_code}: {response.text[:200]}"
+            ) from None
         if response.is_error:
-            raise RuntimeError(str(payload["error"].get("message", "Unknown simulator error")))
+            error = payload["error"]
+            message = str(error.get("message", "Unknown simulator error"))
+            if error["type"] == "ValueError":
+                raise ValueError(message)
+            raise RuntimeError(message)
         return payload
+
+
+class LiberoEnvironment(RobotEnvironment):
+    """Validate one tool per turn, with optional training-only feedback."""
+
+    client: LiberoClient
+
+    def validate_action(self, action: Action) -> None:
+        if action.error:
+            raise ValueError(f"Invalid action response: {action.error}")
+        calls = action.tool_calls or []
+        if len(calls) != 1:
+            raise ValueError("Each action turn must contain exactly one tool call")
+        call = calls[0]
+        if call.error:
+            raise ValueError(call.error)
+        if call.name == "privileged_feedback" and self.client.privileged_feedback:
+            if call.arguments:
+                raise ValueError("privileged_feedback takes no arguments")
+            return
+        if call.name != TOOL_NAME:
+            raise ValueError(f"Each action turn must contain one valid {TOOL_NAME} call")
+        validate_target(call.arguments or {}, self.client.observation)
+
+    def should_stop(self) -> bool:
+        return self.client.done

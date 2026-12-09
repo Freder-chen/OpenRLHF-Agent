@@ -1,6 +1,6 @@
 # OpenRLHF-Agent
 
-OpenRLHF-Agent is a small runtime for running and training tool-using agents with vLLM, SGLang, and OpenAI-compatible APIs.
+OpenRLHF-Agent is a small runtime for running and training tool-using agents with vLLM and OpenAI-compatible APIs.
 
 ## Install
 
@@ -28,10 +28,9 @@ python -m examples.math.runtime_demo
 
 | Backend | API |
 |---|---|
-| `VLLMCompletionBackend` | vLLM token-in/token-out API |
-| `SGLangCompletionBackend` | SGLang native generation API |
-| `OpenAIChatBackend` | Chat Completions API |
-| `OpenAIResponsesBackend` | Responses API |
+| `VLLMBackend` | vLLM server-rendered messages and native token generation |
+| `OpenAIChatBackend` | Chat Completions text-in/text-out API |
+| `OpenAIResponsesBackend` | Responses text-in/text-out API |
 
 ## Examples
 
@@ -39,9 +38,33 @@ python -m examples.math.runtime_demo
 |---|---|
 | [`examples/math/`](examples/math/) | Math inference, evaluation, and training |
 | [`examples/search/`](examples/search/) | Search-agent inference, evaluation, and training |
-| [`examples/robot/`](examples/robot/) | Vision-language robot control in LIBERO |
+| [`examples/robot/`](examples/robot/) | Robot inference, evaluation, and training |
 
 See [Architecture](docs/ARCHITECTURE.md) for component responsibilities and rollout flow.
+
+## Citation
+
+If you find OpenRLHF-Agent helpful, please cite:
+
+```bibtex
+@misc{openrlhf_agent_github,
+  author={Bin Chen and Xinye Liao and OpenRLHF-Agent Contributors},
+  title={OpenRLHF-Agent},
+  year={2026},
+  howpublished={\url{https://github.com/Freder-chen/OpenRLHF-Agent}}
+}
+```
+
+CAPF was implemented using this project:
+
+```bibtex
+@article{chen2026capf,
+  title={{CAPF}: Guiding Search-Agent Rollouts with Credit-Attenuated Privileged Feedback},
+  author={Bin Chen and Xinye Liao and Yiming Liu and Xin Liao and Chonghan Liu},
+  journal={arXiv preprint arXiv:2606.01830},
+  year={2026}
+}
+```
 
 ## License
 

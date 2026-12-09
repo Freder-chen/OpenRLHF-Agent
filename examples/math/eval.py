@@ -5,8 +5,9 @@ from typing import Any
 from datasets import concatenate_datasets, load_dataset
 from tqdm import tqdm
 
-from openrlhf_agent.model import Qwen3Protocol, VLLMCompletionBackend
-from openrlhf_agent.agentkit import AgentRuntime
+from openrlhf_agent.model import Qwen3Protocol, VLLMBackend
+from openrlhf_agent.agentkit import AgentSession
+from openrlhf_agent.runtime import AgentRuntime
 from openrlhf_agent.agentkit.environments import SingleTurnEnvironment
 from openrlhf_agent.agentkit.rewards.result_rewards import MathMatchingReward
 
@@ -48,7 +49,7 @@ async def evaluate(
     if repeat > 1:
         dataset = concatenate_datasets([dataset] * repeat)
 
-    async with VLLMCompletionBackend(
+    async with VLLMBackend(
         model="qwen3",
         base_url="http://localhost:8009",
         api_key="empty",
@@ -64,7 +65,9 @@ async def evaluate(
                 try:
                     runtime = AgentRuntime(
                         backend=backend,
-                        environment=SingleTurnEnvironment(system_prompt=EVAL_SYSTEM_PROMPT),
+                        session=AgentSession(
+                            environment=SingleTurnEnvironment(system_prompt=EVAL_SYSTEM_PROMPT),
+                        ),
                     )
                     pred = await runtime.run_final(
                         [{"role": "user", "content": str(question)}]

@@ -22,7 +22,9 @@ class RobotClient(Protocol):
     @property
     def success(self) -> bool: ...
 
-    async def new(self) -> Sequence[Message]: ...
+    async def new(self) -> None: ...
+
+    def context_messages(self) -> list[Message]: ...
 
     async def execute_tool(
         self,
@@ -57,25 +59,43 @@ class RobotEnvironment(Environment):
     def tools_manifest(self) -> list[dict[str, Any]]:
         return list(self.client.tools)
 
-    async def reset(self) -> list[Message]:
-        return [
-            *await super().reset(),
-            *await self.client.new(),
-        ]
+    async def reset(self) -> None:
+        await super().reset()
+        await self.client.new()
+
+    def context_messages(self) -> list[Message]:
+        return [*super().context_messages(), *self.client.context_messages()]
 
     async def step(self, action: Action) -> tuple[list[Message], bool]:
         self.step_index += 1
-        if not action.tool_calls:
+        if action.error:
+            result = f"Invalid response: {action.error}. No tools were executed."
+            if action.tool_calls:
+                messages = [
+                    Message(role="tool", content=result, tool_call_id=call.call_id)
+                    for call in action.tool_calls
+                ]
+            else:
+                messages = [Message(role="user", content=result)]
+        elif not action.tool_calls:
             return [], True
-
-        messages: list[Message] = []
-        for call in action.tool_calls:
-            result = await self.client.execute_tool(call)
-            messages.append(
-                Message(role="tool", content=result, tool_call_id=call.call_id)
-            )
-            if self.client.success:
-                return messages, True
+        else:
+            messages = []
+            for call in action.tool_calls:
+                if call.error:
+                    action.error = call.error
+                    result = f"Invalid tool call: {call.error}"
+                else:
+                    try:
+                        result = await self.client.execute_tool(call)
+                    except (KeyError, ValueError) as error:
+                        action.error = str(error)
+                        result = f"Tool '{call.name}' failed: {error}. Revise the arguments."
+                messages.append(
+                    Message(role="tool", content=result, tool_call_id=call.call_id)
+                )
+                if self.client.success:
+                    return messages, True
 
         return messages, (
             self.max_steps is not None and self.step_index >= self.max_steps

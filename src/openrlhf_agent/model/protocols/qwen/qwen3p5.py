@@ -30,7 +30,9 @@ class Qwen3p5Protocol(CompletionProtocol):
             }
         )
 
-    def _parse_action(self, text: str) -> Action:
+    def parse_action(self, text: str) -> Action:
         """Parse optional reasoning followed by a final answer or tool calls."""
 
-        return parse_nested_tool_action(text, enable_thinking=self.enable_thinking)
+        action = parse_nested_tool_action(text, enable_thinking=self.enable_thinking)
+        action.raw_text = text
+        return action

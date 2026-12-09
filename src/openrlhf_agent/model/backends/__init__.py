@@ -1,13 +1,8 @@
 """Model backend exports."""
 
-from .base import (
-    ActionBackend,
-    CompletionBackend,
-    GenerationResult,
-)
+from .base import Backend, GenerationResult
 from .openai import (
     OpenAIChatBackend,
     OpenAIResponsesBackend,
 )
-from .sglang import SGLangCompletionBackend
-from .vllm import VLLMCompletionBackend
+from .vllm import VLLMBackend

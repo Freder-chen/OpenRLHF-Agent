@@ -36,16 +36,17 @@ class FunctionCallEnvironment(Environment):
 
         self.step_index += 1
         if action.error:
-            # Return malformed model output so the model can retry.
-            observations = [
-                Message(
+            result = f"Invalid response: {action.error}. No tools were executed."
+            if action.tool_calls:
+                observations = [
+                    Message(role="tool", content=result, tool_call_id=call.call_id)
+                    for call in action.tool_calls
+                ]
+            else:
+                observations = [Message(
                     role="user",
-                    content=(
-                        f"Invalid response: {action.error} "
-                        "Use the tool-call format or reply with plain text."
-                    ),
-                )
-            ]
+                    content=f"{result} Use the tool-call format or reply with plain text.",
+                )]
         elif not action.tool_calls:
             return [], True
         else:
