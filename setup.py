@@ -22,7 +22,7 @@ setup(
     package_dir={"": "src"},
     packages=find_namespace_packages(where="src"),
     package_data={
-        "openrlhf_agent": ["model/protocols/qwen/templates/*.jinja"],
+        "openrlhf_agent": ["model/protocols/templates/*.jinja"],
     },
     install_requires=[
         "httpx>=0.27",

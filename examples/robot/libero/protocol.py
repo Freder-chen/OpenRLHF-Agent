@@ -2,14 +2,9 @@
 
 import math
 
+from examples.robot.common import normalize_quaternion
 
 CONTROL_HZ = 20
-CONTROL_STEP_LIMITS = {
-    "libero_spatial": 220,
-    "libero_object": 280,
-    "libero_goal": 300,
-    "libero_10": 520,
-}
 MAX_HOLD_STEPS = 5
 MAX_TRANSLATION_M = 0.05
 MAX_ROTATION_RAD = 0.35
@@ -19,6 +14,7 @@ VLM_IMAGE_MAX_SIDE = 384
 VLM_JPEG_QUALITY = 90
 
 TOOL_NAME = "execute_eef_target"
+PRIVILEGED_TOOL_NAME = "privileged_feedback"
 
 ACTION_TOOL = {
     "type": "function",
@@ -75,7 +71,7 @@ ACTION_TOOL = {
 PRIVILEGED_FEEDBACK_TOOL = {
     "type": "function",
     "function": {
-        "name": "privileged_feedback",
+        "name": PRIVILEGED_TOOL_NAME,
         "description": "Training only. Calling this tool incurs a penalty, so use it only when necessary. Returns the target position, gripper contact, and goal offset.",
         "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
     },
@@ -89,16 +85,9 @@ def validate_target(arguments, measured_pose):
 
     target = arguments["target"]
     position = target["position"]
-    quaternion = target["quaternion_wxyz"]
-
-    scale = max(map(abs, quaternion))
-    if scale == 0:
-        raise ValueError("quaternion_wxyz must be nonzero")
-    scaled = [component / scale for component in quaternion]
-    norm = math.sqrt(sum(component * component for component in scaled))
-    if not math.isfinite(norm):
-        raise ValueError("quaternion_wxyz must contain finite numbers")
-    quaternion = [component / norm for component in scaled]
+    quaternion = normalize_quaternion(
+        target["quaternion_wxyz"], check_finite=True,
+    )
 
     if not math.dist(position, measured_pose["ee_position_m"]) <= MAX_TRANSLATION_M + 1e-12:
         raise ValueError(f"target exceeds {MAX_TRANSLATION_M} m from the measured grip_site")

@@ -11,42 +11,36 @@ AgentRuntime -> Backend
 
 | Component | Responsibility |
 |---|---|
-| `AgentRollout` | Records one context segment: initial messages and action/observation snapshots. |
-| `AgentSession` | Owns an environment task, executes actions, computes rewards, and manages rollouts and compaction. |
-| `AgentRuntime` | Combines a backend and session to run inference and stream messages. |
-| `Environment` / `Tool` | Execute actions, provide current context and feedback, and determine termination. |
-| `RewardPipeline` | Computes optional process and final rewards. |
+| `AgentRollout` | One context segment: initial messages plus action/observation snapshots. |
+| `AgentSession` | Owns an environment task; executes actions, computes rewards, manages rollouts and compaction. |
+| `AgentRuntime` | Drives a backend and session to run inference and stream messages. |
+| `Environment` / `Tool` | Execute actions, supply current context and feedback, decide termination. |
+| `RewardPipeline` | Optional process and final rewards. |
 
-`openrlhf_agent.runtime` depends on `agentkit`, not the reverse. Session does not call a model; Rollout only records data.
+Dependency flows `openrlhf_agent.runtime` → `agentkit`, never the reverse. Sessions never call a model; rollouts only record data.
 
 ## Execution
 
-- `session.reset(question=None)` resets the environment and starts a rollout with environment context and optional task input.
-- `session.step(action)` executes an `Action`, records its `Observation`, and returns `(observation, reward)`.
-- `runtime.run(messages=None)` always starts a new task, then repeats: generate an action, step the session, yield assistant and environment `Message` snapshots. `run_final()` returns the last assistant text.
+- `session.reset(question=None)` resets the environment and opens a rollout with environment context plus optional task input.
+- `session.step(action)` executes an `Action`, records its `Observation` (including any reward), and returns it.
+- `runtime.run(messages=None)` starts a new task, then loops: generate an action, step the session, yield assistant and environment `Message` snapshots. `run_final()` returns the last assistant text.
 
-`session.current_rollout.messages` is the active model context. `session.history.messages` reconstructs the full task history without repeated prefixes or generated summaries.
-
-`Environment.context_messages()` reads current instructions and state without I/O or mutation. Session uses it for reset and compaction.
-
-Callers serialize session operations and own backend/environment cleanup. Errors propagate to the caller.
+`session.current_rollout.messages` is the live model context; `session.history` rebuilds the full task history as message dicts, with no repeated prefixes or generated summaries. `Environment.context_messages()` reads instructions and state without I/O or mutation — session uses it for reset and compaction. Callers serialize session operations and own backend/environment cleanup; errors propagate.
 
 ## Model interfaces
 
-- `Backend.generate(messages, ...) -> (Action, context_tokens)`: shared by `OpenAIChatBackend`, `OpenAIResponsesBackend`, and `VLLMBackend`.
-- `VLLMBackend.generate_tokens(...) -> GenerationResult`: native generation preserving exact token IDs and optional aligned logprobs.
-- `CompletionProtocol`: renders prompts and incremental feedback, and parses generated text into actions.
+- `Backend.generate(messages, ...) -> (Action, context_tokens)` — shared by all three backends.
+- `VLLMBackend.generate_tokens(...) -> GenerationResult` — native generation, exact token IDs and optional aligned logprobs.
+- `CompletionProtocol` — renders prompts and incremental feedback, parses text into actions.
 
-Runtime keeps response IDs and context counts per run; backends do not own conversation state. `context_tokens` counts the latest generation's input plus output, excluding subsequent environment feedback. `None` means unknown.
-
-Training can drive Session and CompletionProtocol directly, retaining sampled token IDs instead of re-tokenizing generated text.
+Runtime tracks per-run context counts, sessions own history, backends hold no conversation state. Every generation receives the current rollout's full context. `OpenAIResponsesBackend` pins `store=False` and replays `Message.response_output` without duplicating its normalized fields; chat backends use the normalized fields. `context_tokens` counts the latest generation's input plus output, excluding later environment feedback; `None` means unknown. Training can drive Session and CompletionProtocol directly, keeping sampled token IDs instead of re-tokenizing.
 
 ## Context compaction
 
-`compact_after_tokens=None` disables automatic compaction. For active tasks, Runtime checks the latest known context count after a completed step and before the next generation; it is not cumulative usage.
+`compact_after_tokens=None` disables it. Otherwise Runtime checks the latest context count after each completed step, before the next generation — not cumulative usage.
 
 1. Session builds a summary request from the current context.
-2. Runtime generates text with the same tools, `tool_choice="none"`, and no response chain.
-3. `session.compact(summary)` starts a new rollout with **environment context → task input → summary**. Runtime clears its response chain.
+2. Runtime generates it with the same tools and `tool_choice="none"`.
+3. `session.compact(summary)` opens a new rollout as **environment context → task input → summary**.
 
-Compaction preserves task history, environment state, and the global step count. Invalid summaries raise an error without replacing the old rollout. Manual stepping does not generate summaries.
+Compaction preserves task history, environment state, and the global step count. Invalid summaries raise without replacing the old rollout. Manual stepping generates no summaries.

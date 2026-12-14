@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
-from openrlhf_agent.utils.types import Action, Message
-
-from .process_rewards.base import ProcessReward
-from .result_rewards.base import ResultReward
+from openrlhf_agent.agentkit.rewards.process import ProcessReward
+from openrlhf_agent.agentkit.rewards.result import ResultReward
+from openrlhf_agent.types import Action, Message
 
 
 class RewardPipeline:
@@ -34,18 +34,12 @@ class RewardPipeline:
     ) -> float:
         """Compute a scalar reward for the latest action."""
 
-        if label is None:
-            raise ValueError("label is required to score a trajectory")
-
+        # Result rewards check the label themselves; process rewards do not need one.
         if done:
             scores = [
                 await reward.score(action=action, label=label, question=question)
                 for reward in self.result_rewards
             ]
         else:
-            scores = [
-                await reward.score(action=action)
-                for reward in self.process_rewards
-            ]
-
+            scores = [await reward.score(action=action) for reward in self.process_rewards]
         return sum(scores)

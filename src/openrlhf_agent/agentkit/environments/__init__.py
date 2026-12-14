@@ -1,6 +1,6 @@
-"""Environment primitives."""
+"""Environment base class plus built-in environments."""
 
 from .base import Environment
-from .hub.function_call import FunctionCallEnvironment
-from .hub.robot import RobotClient, RobotEnvironment
-from .hub.single_turn import SingleTurnEnvironment
+from .function_call import FunctionCallEnvironment
+from .robot import RobotEnvironment
+from .single_turn import SingleTurnEnvironment

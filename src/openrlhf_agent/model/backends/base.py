@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Sequence
+from types import TracebackType
+from typing import Any
 
-from openrlhf_agent.utils.types import Action
+from openrlhf_agent.types import Action
 
 
 @dataclass(slots=True)
@@ -38,11 +40,23 @@ class Backend(ABC):
         *,
         tools: Sequence[dict[str, Any]] = (),
         tool_choice: str | None = None,
-        previous_response_id: str | None = None,
-        max_tokens: int | None = None,
     ) -> tuple[Action, int | None]:
         """Return an action and the input-plus-output context size, if known.
 
-        ``tool_choice`` and ``max_tokens`` override only this request;
-        None keeps the backend defaults.
+        ``tool_choice`` overrides only this request; None keeps the backend default.
         """
+
+    @abstractmethod
+    async def aclose(self) -> None:
+        """Release the underlying connections."""
+
+    async def __aenter__(self) -> Backend:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        await self.aclose()

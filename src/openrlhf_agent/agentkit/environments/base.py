@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
-from openrlhf_agent.utils.types import Action, Message, ToolCall
 from openrlhf_agent.agentkit.tools import Tool
+from openrlhf_agent.types import Action, Message
 
 
 class Environment(ABC):
@@ -33,19 +34,17 @@ class Environment(ABC):
     def tools_manifest(self) -> list[dict[str, Any]]:
         """Return tools in the OpenAI function-calling format."""
 
-        return [tool.to_openai_tool() for tool in self.tools.values()]
-
-    async def execute_tool(
-        self,
-        call: ToolCall,
-    ) -> str | list[dict[str, Any]]:
-        """Execute one tool invocation."""
-
-        if call.name not in self.tools:
-            raise KeyError(f"Unknown tool '{call.name}'.")
-
-        tool = self.tools[call.name]
-        return await tool.call(call.arguments or {})
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parameters,
+                },
+            }
+            for tool in self.tools.values()
+        ]
 
     async def reset(self) -> None:
         """Reset one environment task without constructing messages."""
@@ -60,8 +59,26 @@ class Environment(ABC):
 
         return False
 
+    def _invalid_action_message(
+        self, action: Action, *, hint: str = "",
+    ) -> list[Message]:
+        """Build the feedback for an action rejected before any tool ran."""
+
+        reason = f"Invalid response: {action.error}. No tools were executed."
+        if action.tool_calls:
+            return [
+                Message(role="tool", content=reason, tool_call_id=call.call_id)
+                for call in action.tool_calls
+            ]
+        return [Message(role="user", content=reason + hint)]
+
+    def _step_limit_reached(self) -> bool:
+        """Report whether the configured step budget is used up."""
+
+        return self.max_steps is not None and self.step_index >= self.max_steps
+
     def context_messages(self) -> list[Message]:
-        """Return instructions and current context after reset, without performing I/O."""
+        """Return the system instructions; subclasses append current task context. No I/O."""
 
         return [Message(role="system", content=self.system_prompt)]
 

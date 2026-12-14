@@ -13,18 +13,6 @@ class Tool(ABC):
     description: str
     parameters: dict[str, Any]
 
-    def to_openai_tool(self) -> dict[str, Any]:
-        """Return a schema that matches OpenAI's function tool format."""
-
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": self.parameters,
-            },
-        }
-
     @abstractmethod
     async def call(
         self,

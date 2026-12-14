@@ -1,10 +1,10 @@
 # OpenRLHF-Agent
 
-OpenRLHF-Agent is a small runtime for running and training tool-using agents with vLLM and OpenAI-compatible APIs.
+A small runtime for running and training tool-using agents on vLLM and OpenAI-compatible APIs.
 
 ## Install
 
-OpenRLHF-Agent requires Python 3.10 or newer.
+Requires Python 3.10+.
 
 ```bash
 git clone https://github.com/Freder-chen/OpenRLHF-Agent.git
@@ -14,7 +14,7 @@ python -m pip install -e .
 
 ## Quick Start
 
-Start a compatible vLLM server, then run the math example:
+Start a vLLM server, then run the math example:
 
 ```bash
 vllm serve Qwen/Qwen3-4B \
@@ -28,23 +28,23 @@ python -m examples.math.runtime_demo
 
 | Backend | API |
 |---|---|
-| `VLLMBackend` | vLLM server-rendered messages and native token generation |
-| `OpenAIChatBackend` | Chat Completions text-in/text-out API |
-| `OpenAIResponsesBackend` | Responses text-in/text-out API |
+| `VLLMBackend` | vLLM server-rendered messages, native token generation |
+| `OpenAIChatBackend` | Chat Completions, text and image input |
+| `OpenAIResponsesBackend` | Responses API, text and image input |
+
+Backends are stateless: every request carries the rollout's full context.
 
 ## Examples
 
 | Example | Purpose |
 |---|---|
-| [`examples/math/`](examples/math/) | Math inference, evaluation, and training |
-| [`examples/search/`](examples/search/) | Search-agent inference, evaluation, and training |
-| [`examples/robot/`](examples/robot/) | Robot inference, evaluation, and training |
+| [`examples/math/`](examples/math/) | Math inference, evaluation, training |
+| [`examples/search/`](examples/search/) | Search-agent inference, evaluation, training |
+| [`examples/robot/`](examples/robot/) | Robot inference, evaluation, training |
 
-See [Architecture](docs/ARCHITECTURE.md) for component responsibilities and rollout flow.
+Component responsibilities and rollout flow are in [Architecture](docs/ARCHITECTURE.md).
 
 ## Citation
-
-If you find OpenRLHF-Agent helpful, please cite:
 
 ```bibtex
 @misc{openrlhf_agent_github,

@@ -4,12 +4,10 @@ import argparse
 import json
 from pathlib import Path
 
-
 SUITES = {
     "libero_spatial": 10,
     "libero_object": 10,
     "libero_goal": 10,
-    # "libero_10": 10,
 }
 
 
@@ -19,7 +17,9 @@ def main() -> None:
     args = parser.parse_args()
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("w", encoding="utf-8") as stream:
+    # Write to a temporary file first so an interrupted run never leaves partial data.
+    temporary = args.output.with_suffix(args.output.suffix + ".tmp")
+    with temporary.open("w", encoding="utf-8") as stream:
         for suite, task_count in SUITES.items():
             for task_id in range(task_count):
                 record = {
@@ -28,6 +28,7 @@ def main() -> None:
                 }
                 stream.write(json.dumps(record, ensure_ascii=False) + "\n")
 
+    temporary.replace(args.output)
     print(f"Wrote {sum(SUITES.values())} tasks to {args.output}")
 
 

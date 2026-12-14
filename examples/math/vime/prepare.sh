@@ -10,8 +10,9 @@ MEGATRON_DIR="/root/Megatron-LM-vime"
 DATASET_PATH="MathArena/arxivmath-training"
 MODEL_PATH="Qwen/Qwen3-4B-Thinking-2507"
 
-TRAIN_DATA="$PROJECT_DIR/exp/Qwen3-4B-Thinking-ArxivMath-vime/data/train.jsonl"
-CHECKPOINT_DIR="$PROJECT_DIR/exp/Qwen3-4B-Thinking-ArxivMath-vime/checkpoint"
+SAVE_DIR="$PROJECT_DIR/exp/Qwen3-4B-Thinking-ArxivMath-vime"
+TRAIN_DATA="$SAVE_DIR/data/train.jsonl"
+CHECKPOINT_DIR="$SAVE_DIR/checkpoint"
 
 export PYTHONPATH="$MEGATRON_DIR${PYTHONPATH:+:$PYTHONPATH}"
 export MODEL_ARGS_ROTARY_BASE=5000000

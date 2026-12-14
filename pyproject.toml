@@ -31,7 +31,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-openrlhf_agent = ["model/protocols/qwen/templates/*.jinja"]
+openrlhf_agent = ["model/protocols/templates/*.jinja"]
 
 [tool.ruff.lint.per-file-ignores]
 "src/**/__init__.py" = ["F401"]

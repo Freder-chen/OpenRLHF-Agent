@@ -13,9 +13,6 @@ TENSORBOARD_DIR="$SAVE_DIR/tensorboard"
 TRAIN_DATA="$SAVE_DIR/data/train.jsonl"
 CHECKPOINT_DIR="$SAVE_DIR/checkpoint"
 
-export PYTHONUNBUFFERED=1
-export PYTHONPATH="$VIME_DIR:$MEGATRON_DIR:$EXAMPLE_DIR${PYTHONPATH:+:$PYTHONPATH}"
-export CUDA_DEVICE_MAX_CONNECTIONS=1
 export MODEL_ARGS_ROTARY_BASE=5000000
 
 if [[ ! -f "$CHECKPOINT_DIR/latest_checkpointed_iteration.txt" || ! -f "$TRAIN_DATA" ]]; then
@@ -43,7 +40,7 @@ ROLLOUT_ARGS=(
   --label-key label
   --apply-chat-template
   --rollout-shuffle
-  --custom-rm-path math_reward.reward_func
+  --custom-rm-path examples.math.vime.math_reward.reward_func
   --num-epoch 1
   --rollout-batch-size 32
   --over-sampling-batch-size 64
@@ -122,7 +119,7 @@ fi
 
 RUNTIME_ENV_JSON="{
   \"env_vars\": {
-    \"PYTHONPATH\": \"$VIME_DIR:$MEGATRON_DIR:$EXAMPLE_DIR\",
+    \"PYTHONPATH\": \"$PROJECT_DIR:$PROJECT_DIR/src:$VIME_DIR:$MEGATRON_DIR\",
     \"CUDA_DEVICE_MAX_CONNECTIONS\": \"1\",
     \"TENSORBOARD_DIR\": \"$TENSORBOARD_DIR\"
   }

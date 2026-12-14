@@ -6,55 +6,23 @@ import json
 import os
 from typing import Any
 
-from openrlhf_agent.agentkit import AgentSession
-from openrlhf_agent.agentkit.environments import FunctionCallEnvironment
-from openrlhf_agent.agentkit.rewards.result_rewards import SearchMatchingReward
-from openrlhf_agent.agentkit.rewards.result_rewards.hub.utils.search import extract_final_answer
-from openrlhf_agent.agentkit.tools import Tool, WikiSearchTool
-from openrlhf_agent.model import CompletionProtocol
-from openrlhf_agent.utils.types import Observation
 from vime.rollout.vllm_rollout import GenerateState, _build_inference_sampling_params
 from vime.utils.http_utils import post
 from vime.utils.types import Sample
 
+from examples.search.common import PRIVILEGED_TRAIN_SYSTEM_PROMPT, TRAIN_SYSTEM_PROMPT
+from openrlhf_agent.agentkit import AgentSession
+from openrlhf_agent.agentkit.environments import FunctionCallEnvironment
+from openrlhf_agent.agentkit.rewards import SearchMatchingReward
+from openrlhf_agent.agentkit.rewards.result import extract_final_answer
+from openrlhf_agent.agentkit.tools import Tool, WikiSearchTool
+from openrlhf_agent.model import Qwen2p5Protocol, Qwen3Protocol
+from openrlhf_agent.types import Observation
 
 COMPLETED_TURNS_KEY = "completed_turns"
 DISCOUNT_EVENTS_KEY = "discount_events"
 
-STANDARD_SYSTEM_PROMPT = """
-You are a helpful assistant operating in TRAINING mode.
-
-Rules:
-1. Complete the user's question within {max_steps} turns.
-2. Use `wiki_search` to look up external facts or verify uncertain claims.
-3. Before finalizing, verify both the answer and the exact final-line format.
-
-## Output Rules
-- First provide a clear markdown explanation of the solution.
-- Then end exactly with:
-  `Answer: <final_answer>`
-- The answer line must contain only the final answer in canonical form.
-- Do not add any text after the final answer line.
-""".strip()
-
-PRIVILEGE_AWARE_SYSTEM_PROMPT = """
-You are a helpful assistant operating in TRAINING mode.
-
-Rules:
-1. Complete the user's question within {max_steps} turns.
-2. Use `wiki_search` to look up external facts or verify uncertain claims.
-3. Use `privileged_verify` to check a candidate response. Each call discounts the return for earlier decisions, so use it only when necessary.
-4. Before finalizing, verify both the answer and the exact final-line format.
-
-## Output Rules
-- First provide a clear markdown explanation of the solution.
-- Then end exactly with:
-  `Answer: <final_answer>`
-- The answer line must contain only the final answer in canonical form.
-- Do not add any text after the final answer line.
-""".strip()
-
-SEARCH_REWARD = SearchMatchingReward(correct_score=1.0, format_score=0.1, miss_score=0.05)
+REWARD = SearchMatchingReward(miss_score=0.05)
 
 
 class SearchPrivilegedVerifierTool(Tool):
@@ -75,9 +43,8 @@ class SearchPrivilegedVerifierTool(Tool):
         "required": ["candidate_response"],
     }
 
-    def __init__(self, *, label: Any, reward: SearchMatchingReward) -> None:
+    def __init__(self, *, label: Any) -> None:
         self.label = label
-        self.reward = reward
 
     async def call(self, arguments: dict[str, Any]) -> str:
         candidate = arguments.get("candidate_response")
@@ -86,7 +53,7 @@ class SearchPrivilegedVerifierTool(Tool):
 
         if extract_final_answer(candidate) is None:
             return "The response does not follow the required answer format."
-        if self.reward.score_response(candidate, self.label) == self.reward.correct_score:
+        if REWARD.score_response(candidate, self.label) == REWARD.correct_score:
             return "The response is correct and follows the required format."
         return "The response follows the required format, but the final answer is incorrect."
 
@@ -97,13 +64,16 @@ class SearchRollout:
         args: Any,
         sample: Sample,
         sampling_params: dict[str, Any],
-        protocol: CompletionProtocol,
     ) -> None:
         self.args = args
         self.sample = sample
         self.sampling_params = dict(sampling_params)
         self.state = GenerateState(args)
-        self.protocol = protocol
+        # train.sh sets MODEL to qwen2.5 or qwen3.
+        if os.environ["MODEL"] == "qwen2.5":
+            self.protocol = Qwen2p5Protocol()
+        else:
+            self.protocol = Qwen3Protocol(enable_thinking=True)
         self.base_url = f"http://{args.vllm_router_ip}:{args.vllm_router_port}"
         self.headers = {"x-session-id": sample.session_id} if sample.session_id else {}
         self.use_privilege_discount = bool(os.environ.get("PRIVILEGE_RETURN_DISCOUNT"))
@@ -111,12 +81,12 @@ class SearchRollout:
 
         tools = [WikiSearchTool(base_url=os.environ["RETRIEVER_URL"])]
         if self.use_privilege_discount:
-            tools.append(SearchPrivilegedVerifierTool(label=sample.label, reward=SEARCH_REWARD))
+            tools.append(SearchPrivilegedVerifierTool(label=sample.label))
 
         self.session = AgentSession(
             environment=FunctionCallEnvironment(
                 system_prompt=(
-                    PRIVILEGE_AWARE_SYSTEM_PROMPT if self.use_privilege_discount else STANDARD_SYSTEM_PROMPT
+                    PRIVILEGED_TRAIN_SYSTEM_PROMPT if self.use_privilege_discount else TRAIN_SYSTEM_PROMPT
                 ).format(max_steps=max_steps),
                 tools=tools,
                 max_steps=max_steps,
@@ -140,7 +110,7 @@ class SearchRollout:
         return max(0, remaining)
 
     async def render_prompt(self) -> dict[str, Any]:
-        messages = self.session.history.messages
+        messages = self.session.current_rollout.messages
         for message in messages:
             if calls := message.get("tool_calls"):
                 message["tool_calls"] = [
@@ -172,7 +142,7 @@ class SearchRollout:
         prefix_tokens: list[int],
     ) -> tuple[dict[str, Any], list[int]]:
         rendered = self.protocol.render_feedback(
-            messages=self.session.history.messages,
+            messages=self.session.current_rollout.messages,
             environment_messages=[
                 message.model_dump(exclude_none=True)
                 for message in observation.environment_messages
@@ -189,7 +159,7 @@ class SearchRollout:
         render_body = await self.render_prompt()
         prompt_ids = render_body["token_ids"]
 
-        # Restore tool state when VIME resumes an interrupted rollout.
+        # Replay saved turns so the tools and tokens match before VIME resumes an interrupted rollout.
         if self.sample.status == Sample.Status.ABORTED:
             if self.sample.tokens[: len(prompt_ids)] != prompt_ids:
                 raise RuntimeError("Reset search prompt does not match the saved token prefix")
@@ -197,7 +167,7 @@ class SearchRollout:
             cursor = len(prompt_ids)
             for index, saved_turn in enumerate(self.sample.metadata[COMPLETED_TURNS_KEY]):
                 cursor += len(saved_turn["token_ids"])
-                observation, _ = await self.session.step(self.protocol.parse_action(saved_turn["text"]))
+                observation = await self.session.step(self.protocol.parse_action(saved_turn["text"]))
                 if observation.done:
                     raise RuntimeError("Replayed search episode ended before the saved rollout prefix")
                 render_body, suffix = await self.render_observation(observation, self.sample.tokens[:cursor])
@@ -211,7 +181,6 @@ class SearchRollout:
             self.sample.tokens = prompt_ids
             turn_start = len(prompt_ids)
 
-        # Generate one assistant turn, run its tool calls, and append the result.
         while True:
             if self.remaining_tokens <= 0:
                 self.sample.status = Sample.Status.TRUNCATED
@@ -233,7 +202,6 @@ class SearchRollout:
             if finish not in {"stop", "length", "abort"}:
                 raise ValueError(f"Unsupported vLLM finish reason: {finish!r}")
 
-            token_ids = choice["token_ids"]
             metadata = None
             if sampling_mask := choice.get("sampling_mask"):
                 offsets = [0]
@@ -246,7 +214,7 @@ class SearchRollout:
 
             self.sample.append_response_tokens(
                 self.args,
-                tokens=token_ids,
+                tokens=choice["token_ids"],
                 log_probs=[item["logprob"] for item in choice["logprobs"]["content"]],
                 trainable=True,
                 meta_info=metadata,
@@ -262,16 +230,15 @@ class SearchRollout:
             turn_tokens = self.sample.tokens[turn_start:]
             text = self.state.tokenizer.decode(turn_tokens, skip_special_tokens=False)
             action = self.protocol.parse_action(text)
-            observation, _ = await self.session.step(action)
+            observation = await self.session.step(action)
             self.sample.metadata[COMPLETED_TURNS_KEY].append({"text": text, "token_ids": turn_tokens})
-
             if self.use_privilege_discount:
-                discount_event_count = int(action.error is not None) + sum(
-                    call.name == "privileged_verify" for call in action.tool_calls or []
+                event_count = int(action.error is not None) + sum(
+                    call.name == SearchPrivilegedVerifierTool.name for call in action.tool_calls or []
                 )
-                if discount_event_count:
+                if event_count:
                     self.sample.metadata[DISCOUNT_EVENTS_KEY].append(
-                        {"position": self.sample.response_length - 1, "count": discount_event_count}
+                        {"position": self.sample.response_length - 1, "count": event_count}
                     )
 
             if observation.done:
@@ -285,6 +252,7 @@ class SearchRollout:
             self.sample.append_response_tokens(tokens=suffix, trainable=False)
             turn_start = len(self.sample.tokens)
 
+        # Pad finished samples to the sequence length required by context parallelism.
         if self.sample.status != Sample.Status.ABORTED:
             padding_length = (-len(self.sample.tokens)) % (2 * self.args.context_parallel_size)
             if padding_length:
@@ -293,6 +261,7 @@ class SearchRollout:
                     trainable=False,
                 )
 
+        # On abort, keep sample.prompt untouched: resume replays it.
         prompt_length = len(self.sample.tokens) - self.sample.response_length
         self.sample.response = self.state.tokenizer.decode(
             self.sample.tokens[prompt_length:], skip_special_tokens=False
@@ -312,8 +281,12 @@ class SearchRollout:
         return self.sample
 
 
+async def generate(args: Any, sample: Sample, sampling_params: dict[str, Any]) -> Sample:
+    return await SearchRollout(args, sample, sampling_params).run()
+
+
 async def reward_func(args: Any, sample: Sample, **kwargs: Any) -> float:
     del args, kwargs
     if sample.status == Sample.Status.TRUNCATED:
         return 0.0
-    return SEARCH_REWARD.score_response(sample.response or "", sample.label)
+    return REWARD.score_response(sample.response or "", sample.label)

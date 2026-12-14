@@ -5,13 +5,12 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import lru_cache
 from types import MappingProxyType
 from typing import Any, NoReturn
 
 from jinja2 import Environment, Template
 
-from openrlhf_agent.utils.types import Action
+from openrlhf_agent.types import Action
 
 
 def _raise_exception(message: str) -> NoReturn:
@@ -29,11 +28,8 @@ _JINJA_ENV.policies["json.dumps_kwargs"] = {
 }
 
 
-@lru_cache(maxsize=None)
-def _compile_template(source: str) -> Template:
-    """Compile and cache chat templates keyed by their source."""
-
-    return _JINJA_ENV.from_string(source)
+# Chat templates are compiled once per distinct source.
+_TEMPLATES: dict[str, Template] = {}
 
 
 @dataclass(slots=True)
@@ -42,44 +38,6 @@ class RenderedPrompt:
 
     text: str
     images: list[Any] = field(default_factory=list)
-
-
-def _collect_images(
-    messages: Sequence[Mapping[str, Any]],
-) -> list[Any]:
-    """Collect image payloads in content-part order."""
-
-    images: list[Any] = []
-
-    for message in messages:
-        content = message.get("content")
-        if isinstance(content, list):
-            for part in content:
-                # TODO: Add video support to RenderedPrompt.
-                if (
-                    part.get("type") in {"video", "video_url", "input_video"}
-                    or "video" in part
-                    or "video_url" in part
-                ):
-                    raise ValueError(
-                        "Video content is not supported; "
-                        "RenderedPrompt only transports images."
-                    )
-
-                if "image" in part:
-                    image = part["image"]
-                elif "image_url" in part:
-                    image = part["image_url"]
-                    if isinstance(image, Mapping):
-                        image = image["url"]
-                elif part.get("type") == "image":
-                    raise ValueError("Image content requires image or image_url.")
-                else:
-                    continue
-
-                images.append(image)
-
-    return images
 
 
 class CompletionProtocol(ABC):
@@ -102,13 +60,44 @@ class CompletionProtocol(ABC):
     ) -> RenderedPrompt:
         """Render messages and keep their ordered image payloads beside the text."""
 
-        images = _collect_images(messages)
+        images: list[Any] = []
+        for message in messages:
+            content = message.get("content")
+            if not isinstance(content, list):
+                continue
+            for part in content:
+                # TODO: Add video support to RenderedPrompt.
+                if (
+                    part.get("type") in {"video", "video_url", "input_video"}
+                    or "video" in part
+                    or "video_url" in part
+                ):
+                    raise ValueError(
+                        "Video content is not supported; "
+                        "RenderedPrompt only transports images."
+                    )
+
+                if "image" in part:
+                    image = part["image"]
+                elif "image_url" in part:
+                    image = part["image_url"]
+                    if isinstance(image, Mapping):
+                        image = image["url"]
+                elif part.get("type") == "image":
+                    raise ValueError("Image content requires image or image_url.")
+                else:
+                    continue
+                images.append(image)
+
         if images and not self.supports_multimodal:
             raise ValueError(
                 f"{type(self).__name__} does not support multimodal completion prompts."
             )
 
-        text = _compile_template(self.chat_template).render(
+        template = _TEMPLATES.get(self.chat_template)
+        if template is None:
+            template = _TEMPLATES[self.chat_template] = _JINJA_ENV.from_string(self.chat_template)
+        text = template.render(
             messages=messages,
             tools=tools,
             add_generation_prompt=add_generation_prompt,
@@ -140,7 +129,6 @@ class CompletionProtocol(ABC):
         # Completion tokens already contain the assistant text. Keep only the
         # template separator, environment messages, and next generation prompt.
         prefix = before.text.removesuffix("\n")
-        separator = before.text[len(prefix) :]
         if after.text.startswith(prefix):
             return RenderedPrompt(
                 text=after.text[len(prefix) :],
@@ -151,11 +139,19 @@ class CompletionProtocol(ABC):
             messages=environment_messages,
             add_generation_prompt=True,
         )
+        separator = before.text[len(prefix) :]
         return RenderedPrompt(
             text=separator + feedback.text,
             images=feedback.images,
         )
 
-    @abstractmethod
     def parse_action(self, text: str) -> Action:
+        """Parse generated assistant text and keep the raw output on the action."""
+
+        action = self.parse_output(text)
+        action.raw_output = text
+        return action
+
+    @abstractmethod
+    def parse_output(self, text: str) -> Action:
         """Parse generated assistant text into an action."""

@@ -2,7 +2,6 @@
 set -euo pipefail
 
 EXAMPLE_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
-ROBOT_DIR="$(realpath "$EXAMPLE_DIR/..")"
 PROJECT_DIR="$(realpath "$EXAMPLE_DIR/../../..")"
 
 VIME_DIR="/root/vime"
@@ -61,8 +60,8 @@ ROLLOUT_ARGS=(
   --rollout-temperature 1.0
   --global-batch-size 128
   --balance-data
-  --custom-generate-function-path rollout.generate
-  --custom-rm-path rollout.reward_func
+  --custom-generate-function-path examples.robot.vime.rollout.generate
+  --custom-rm-path examples.robot.vime.rollout.reward_func
 )
 
 TRAIN_ARGS=(
@@ -87,7 +86,7 @@ ADVANTAGE_ARGS=(
   --normalize-advantages
 )
 if [[ -n "$PRIVILEGE_RETURN_DISCOUNT" ]]; then
-  ADVANTAGE_ARGS+=(--custom-advantage-function-path privilege_returns.compute_privilege_advantages)
+  ADVANTAGE_ARGS+=(--custom-advantage-function-path examples.robot.vime.privilege_returns.compute_privilege_advantages)
 fi
 
 POLICY_ARGS=(
@@ -141,7 +140,7 @@ MISC_ARGS=(
 
 RUNTIME_ENV_JSON="{
   \"env_vars\": {
-    \"PYTHONPATH\": \"$VIME_DIR:$MEGATRON_DIR:$PROJECT_DIR/src:$EXAMPLE_DIR:$ROBOT_DIR\",
+    \"PYTHONPATH\": \"$PROJECT_DIR:$PROJECT_DIR/src:$VIME_DIR:$MEGATRON_DIR\",
     \"CUDA_DEVICE_MAX_CONNECTIONS\": \"1\",
     \"NCCL_IB_DISABLE\": \"1\",
     \"LIBERO_ENV_URL\": \"$LIBERO_ENV_URL\",

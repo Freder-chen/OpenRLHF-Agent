@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 
-SCRIPT_DIR="$(dirname "$0")"
-WORK_DIR="$(realpath "$SCRIPT_DIR/../../..")"
-
 set -euo pipefail
+
+EXAMPLE_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+PROJECT_DIR="$(realpath "$EXAMPLE_DIR/../../..")"
 
 MODEL_PATH="Qwen/Qwen3-4B-Thinking-2507"
 DATASET_PATH="MathArena/arxivmath-training"
-SAVE_PATH="$WORK_DIR/exp/Qwen3-4B-Thinking-ArxivMath-openrlhf"
-AGENT_FUNC_PATH="$(realpath "$SCRIPT_DIR/agent.py")"
+SAVE_DIR="$PROJECT_DIR/exp/Qwen3-4B-Thinking-ArxivMath-openrlhf"
+AGENT_FUNC_PATH="$EXAMPLE_DIR/agent.py"
 
 CKPT_ARGS=(
   --actor.model_name_or_path "${MODEL_PATH}"
   --ckpt.load_enable
-  --ckpt.output_dir "${SAVE_PATH}"
-  --ckpt.path "${SAVE_PATH}/ckpt"
+  --ckpt.output_dir "${SAVE_DIR}"
+  --ckpt.path "${SAVE_DIR}/ckpt"
   --ckpt.save_hf
   --ckpt.save_steps 10
   --ckpt.max_num 3
@@ -83,7 +83,7 @@ OPTIMIZER_ARGS=(
 )
 
 LOG_ARGS=(
-  --logger.tensorboard_dir "${SAVE_PATH}/runs"
+  --logger.tensorboard_dir "${SAVE_DIR}/runs"
   --logger.logging_steps 1
   --eval.steps -1
 )

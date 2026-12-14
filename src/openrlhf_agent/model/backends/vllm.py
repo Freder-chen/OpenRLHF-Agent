@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import json
-from types import TracebackType
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import httpx
 
 from openrlhf_agent.model.backends.base import Backend, GenerationResult
-from openrlhf_agent.model.backends.openai import _to_chat_content
+from openrlhf_agent.model.backends.convert import to_chat_messages
 from openrlhf_agent.model.protocols.base import CompletionProtocol
-from openrlhf_agent.utils.types import Action
+from openrlhf_agent.types import Action
 
 
 class VLLMBackend(Backend):
@@ -24,16 +23,13 @@ class VLLMBackend(Backend):
         base_url: str,
         protocol: CompletionProtocol,
         api_key: str | None = None,
-        timeout: float | None = None,
-        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.protocol = protocol
         self.model = model
         self.client = httpx.AsyncClient(
             base_url=base_url,
             headers={"Authorization": f"Bearer {api_key}"} if api_key else None,
-            timeout=timeout,
-            transport=transport,
+            timeout=None,
         )
 
     async def generate_tokens(
@@ -72,42 +68,13 @@ class VLLMBackend(Backend):
         *,
         tools: Sequence[dict[str, Any]] = (),
         tool_choice: str | None = None,
-        previous_response_id: str | None = None,
-        max_tokens: int | None = None,
     ) -> tuple[Action, int | None]:
         """Render full chat history on vLLM so image features match expanded prompt tokens."""
-        if previous_response_id is not None:
-            raise ValueError("vLLM generation requires message history")
-
-        # Prepare messages without changing the rollout history.
-        chat: list[dict[str, Any]] = []
-        for source in messages:
-            message = source.copy()
-            if "content" in message:
-                message["content"] = _to_chat_content(message["content"])
-
-            # Keep invalid numbers in rejected calls as part of the JSON string.
-            if calls := message.get("tool_calls"):
-                message["tool_calls"] = [
-                    {
-                        "id": call["call_id"],
-                        "type": "function",
-                        "function": {
-                            "name": call["name"],
-                            "arguments": json.dumps(
-                                call.get("arguments") or {},
-                                ensure_ascii=False,
-                                allow_nan=True,
-                            ),
-                        },
-                    }
-                    for call in calls
-                ]
+        chat = to_chat_messages(messages, allow_nan=True)
+        for message in chat:
             if "reasoning_content" in message:
                 message["reasoning"] = message.pop("reasoning_content")
-            chat.append(message)
 
-        # Render messages on the server to expand image tokens.
         request: dict[str, Any] = {
             "model": self.model,
             "messages": chat,
@@ -117,8 +84,6 @@ class VLLMBackend(Backend):
         }
         if tool_choice is not None:
             request["tool_choice"] = tool_choice
-        if max_tokens is not None:
-            request["max_completion_tokens"] = max_tokens
         response = await self.client.post(
             "/v1/chat/completions/render",
             json=request,
@@ -165,35 +130,7 @@ class VLLMBackend(Backend):
             context_tokens=len(payload["token_ids"]) + len(choice["token_ids"]),
         )
 
-    async def tokenize(
-        self,
-        prompt: str,
-        *,
-        add_special_tokens: bool = True,
-    ) -> list[int]:
-        response = await self.client.post(
-            "/tokenize",
-            json={
-                "model": self.model,
-                "prompt": prompt,
-                "add_special_tokens": add_special_tokens,
-            },
-        )
-        response.raise_for_status()
-        return response.json()["tokens"]
-
     async def aclose(self) -> None:
         """Close the underlying HTTP connection pool."""
 
         await self.client.aclose()
-
-    async def __aenter__(self) -> VLLMBackend:
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        await self.aclose()

@@ -1,161 +1,238 @@
-"""Evaluate a vision-language agent on LIBERO."""
+"""Evaluate a vision-language agent on LIBERO or RoboDojo through the Responses API."""
 
 import argparse
 import asyncio
 import json
-import os
+import sys
 import time
 from contextlib import aclosing
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
+
+from examples.robot.libero import protocol as libero_protocol
+from examples.robot.libero.client import (
+    CONTROL_STEP_LIMITS,
+    LIBERO_SYSTEM_PROMPT,
+    LiberoClient,
+    LiberoEnvironment,
+)
+from examples.robot.robodojo import protocol as robodojo_protocol
+from examples.robot.robodojo.client import (
+    ROBODOJO_SYSTEM_PROMPT,
+    RoboDojoClient,
+    RoboDojoEnvironment,
+)
 from openrlhf_agent.agentkit import AgentSession
 from openrlhf_agent.agentkit.session import SUMMARY_PROMPT
-from openrlhf_agent.model import OpenAIChatBackend, OpenAIResponsesBackend
+from openrlhf_agent.model import OpenAIResponsesBackend
 from openrlhf_agent.runtime import AgentRuntime
 
-from examples.robot.libero.client import (
-    LIBERO_SYSTEM_PROMPT, LiberoClient, LiberoEnvironment, format_system_prompt,
-)
-from examples.robot.libero.protocol import (
-    ACTION_TOOL, CONTROL_HZ, CONTROL_STEP_LIMITS, MAX_HOLD_STEPS, MAX_ROTATION_RAD, MAX_TRANSLATION_M,
-    RENDER_SIDE, VLM_JPEG_QUALITY, vlm_image_size,
-)
-
-
+# Change these to evaluate a subset of each LIBERO suite.
 TASKS_PER_SUITE = 10
 INIT_STATES_PER_TASK = 50
-COMPACT_AFTER_TOKENS = 96_000
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--concurrency", type=int, default=1)
-    parser.add_argument(
-        "--compact-after-tokens", type=int, default=COMPACT_AFTER_TOKENS,
-        help="Compact at this reported context size; 0 disables compaction (default: 96000)",
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--concurrency", type=int, default=1)
+    common.add_argument(
+        "--compact-after-tokens", type=int, default=96_000,
+        help="Compact at this reported context size; 0 disables compaction (default: %(default)s)",
     )
-    parser.add_argument("--env-url", default="http://127.0.0.1:8010")
-    parser.add_argument("--backend", choices=("responses", "chat"), default="responses")
-    parser.add_argument("--actor-model", default="gt-6-as-a")
-    parser.add_argument("--reasoning-effort", default="medium", help="Model reasoning effort (default: medium)")
-    parser.add_argument("--base-url", required=True)
-    parser.add_argument("--api-key", required=True)
-    parser.add_argument(
-        "--output", type=Path, default=Path("data/robot/eval"),
-        help="New output directory (default: data/robot/eval)",
+    common.add_argument(
+        "--env-url", default="http://127.0.0.1:8010", help="Simulator URL (default: %(default)s)",
     )
+    common.add_argument("--model", required=True, help="Served model name")
+    common.add_argument("--reasoning-effort", default="medium", help="Model reasoning effort (default: medium)")
+    common.add_argument("--base-url", required=True, help="Responses API base URL")
+    common.add_argument("--api-key", required=True, help="Model server key")
+    common.add_argument(
+        "--output", type=Path,
+        help="Output directory; resume if it exists (default: data/robot/<env>/eval)",
+    )
+    subparsers = parser.add_subparsers(dest="env", required=True)
+    subparsers.add_parser("libero", parents=[common], allow_abbrev=False, help="Evaluate all LIBERO episodes")
+    subparsers.add_parser("robodojo", parents=[common], allow_abbrev=False, help="Evaluate all RoboDojo episodes")
     args = parser.parse_args()
+    if not args.model.strip() or not args.base_url.strip():
+        parser.error("--model and --base-url must have nonempty values")
+    if not args.api_key:
+        parser.error("--api-key must have a nonempty value")
     if args.concurrency < 1:
         parser.error("--concurrency must be positive")
     if args.compact_after_tokens < 0:
         parser.error("--compact-after-tokens must be nonnegative")
+    # Separate defaults keep LIBERO and RoboDojo runs from resuming each other.
+    if args.output is None:
+        args.output = Path("data/robot") / args.env / "eval"
     return args
 
 
 async def evaluate(args: argparse.Namespace) -> None:
-    request = {
-        "model": args.actor_model,
-        "tool_choice": "auto",
-        "parallel_tool_calls": False,
-    }
-    if args.backend == "chat":
-        request["reasoning_effort"] = args.reasoning_effort
-        backend_class = OpenAIChatBackend
-    else:
-        request["reasoning"] = {"effort": args.reasoning_effort}
-        backend_class = OpenAIResponsesBackend
-    # Require a new output directory to keep previous runs intact.
-    run_directory = args.output
-    run_directory.mkdir(parents=True, exist_ok=False)
-    (run_directory / "traces").mkdir()
-    (run_directory / "episodes.jsonl").touch(exist_ok=False)
-    with (run_directory / "config.json").open("x", encoding="utf-8") as config_file:
-        json.dump({
-            "backend": args.backend,
-            "model": args.actor_model,
-            "base_url": args.base_url,
-            "env_url": args.env_url,
-            "started_at": datetime.now(timezone.utc).isoformat(),
-            "request": request,
-            "action_protocol": ACTION_TOOL["function"]["name"],
-            "action_tool": ACTION_TOOL,
-            "control_hz": CONTROL_HZ,
-            "images": {
-                "render_size_wh": [RENDER_SIDE, RENDER_SIDE],
-                "vlm_size_wh": vlm_image_size(RENDER_SIDE, RENDER_SIDE),
-                "jpeg_quality": VLM_JPEG_QUALITY,
-            },
-            "max_hold_steps": MAX_HOLD_STEPS,
-            "max_translation_m": MAX_TRANSLATION_M,
-            "max_rotation_rad": MAX_ROTATION_RAD,
-            "turn_limits": {suite: None for suite in CONTROL_STEP_LIMITS},
-            "control_step_limits": CONTROL_STEP_LIMITS,
-            "concurrency": args.concurrency,
-            "system_prompt": LIBERO_SYSTEM_PROMPT,
-            "compact": {
-                "compact_after_tokens": args.compact_after_tokens or None,
-                "summary_prompt": SUMMARY_PROMPT,
-            },
-        }, config_file, ensure_ascii=False, indent=2)
-        config_file.write("\n")
-    backend = backend_class(
-        base_url=args.base_url,
-        api_key=args.api_key,
-        request=request,
-    )
-    async with backend:
+    if args.env == "libero":
+        protocol = libero_protocol
+        episode_fields = ("suite", "task_id", "init_state_id")
         episodes = [
-            (suite, task_id, init_state_id)
+            {"suite": suite, "task_id": task_id, "init_state_id": init_state_id}
             for suite in CONTROL_STEP_LIMITS
             for task_id in range(TASKS_PER_SUITE)
             for init_state_id in range(INIT_STATES_PER_TASK)
         ]
+        environment_config = {
+            "system_prompt": LIBERO_SYSTEM_PROMPT,
+            "control_step_limits": CONTROL_STEP_LIMITS,
+            "images": {
+                "render_size_wh": [protocol.RENDER_SIDE, protocol.RENDER_SIDE],
+                "vlm_size_wh": list(protocol.vlm_image_size(protocol.RENDER_SIDE, protocol.RENDER_SIDE)),
+                "jpeg_quality": protocol.VLM_JPEG_QUALITY,
+            },
+        }
+    else:
+        protocol = robodojo_protocol
+        episode_fields = ("task_name", "layout_seed", "layout_index")
+        async with httpx.AsyncClient(base_url=args.env_url, timeout=None, trust_env=False) as client:
+            response = await client.get("/episodes")
+            response.raise_for_status()
+            catalog = response.json()
+        episodes = catalog["episodes"]
+        for task_name, reason in catalog["skipped_tasks"].items():
+            print(f"Skipping RoboDojo task {task_name}: {reason}", file=sys.stderr, flush=True)
+        if not episodes:
+            raise ValueError("The RoboDojo server has no supported evaluation episodes")
+        environment_config = {
+            "system_prompt": ROBODOJO_SYSTEM_PROMPT,
+            **catalog,
+        }
+    request = {
+        "model": args.model,
+        "reasoning": {"effort": args.reasoning_effort},
+        "tool_choice": "auto",
+        "parallel_tool_calls": False,
+    }
+    async with OpenAIResponsesBackend(
+        base_url=args.base_url,
+        api_key=args.api_key,
+        request=request,
+    ) as backend:
+        config = {
+            "env": args.env,
+            "model": args.model,
+            "base_url": args.base_url,
+            "env_url": args.env_url,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "request": backend.request.copy(),
+            "action_tool": protocol.ACTION_TOOL,
+            "control_hz": protocol.CONTROL_HZ,
+            "max_hold_steps": protocol.MAX_HOLD_STEPS,
+            "max_translation_m": protocol.MAX_TRANSLATION_M,
+            "max_rotation_rad": protocol.MAX_ROTATION_RAD,
+            "concurrency": args.concurrency,
+            **environment_config,
+            "compact": {
+                "compact_after_tokens": args.compact_after_tokens or None,
+                "summary_prompt": SUMMARY_PROMPT,
+            },
+        }
+        run_directory = args.output
+        completed = set()
+        if run_directory.exists():
+            with (run_directory / "config.json").open(encoding="utf-8") as config_file:
+                saved_config = json.load(config_file)
+            changed = sorted(
+                name for name in config.keys() | saved_config.keys()
+                # These may differ between resumed runs without invalidating earlier results.
+                if name not in {"started_at", "concurrency", "base_url", "env_url"}
+                and config.get(name) != saved_config.get(name)
+            )
+            if changed:
+                raise ValueError(f"Cannot resume with changed configuration: {', '.join(changed)}")
+
+            with (run_directory / "episodes.jsonl").open("r+b") as records:
+                while line := records.readline():
+                    try:
+                        result = json.loads(line)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        if line.endswith(b"\n"):
+                            raise
+                        records.truncate(records.tell() - len(line))
+                        print("Discarded an incomplete final result record", file=sys.stderr, flush=True)
+                        break
+                    if not line.endswith(b"\n"):
+                        records.write(b"\n")
+                    if result["stop_reason"] != "error":
+                        completed.add(tuple(result[name] for name in episode_fields))
+        else:
+            run_directory.mkdir(parents=True, exist_ok=False)
+            (run_directory / "traces").mkdir()
+            (run_directory / "episodes.jsonl").touch(exist_ok=False)
+            with (run_directory / "config.json").open("x", encoding="utf-8") as config_file:
+                json.dump(config, config_file, ensure_ascii=False, indent=2)
+                config_file.write("\n")
+
+        remaining = [episode for episode in episodes if tuple(episode[name] for name in episode_fields) not in completed]
+        print(f"Evaluating {len(remaining)} of {len(episodes)} {args.env} episodes", file=sys.stderr, flush=True)
+        if not remaining:
+            return
         semaphore = asyncio.Semaphore(args.concurrency)
 
-        async def run_episode(suite: str, task_id: int, init_state_id: int) -> dict:
+        async def run_episode(episode: dict) -> dict:
             async with semaphore:
                 started = time.monotonic()
-                trace_path = run_directory / "traces" / f"{suite}_task{task_id}_init{init_state_id}.jsonl"
-                control_step_limit = CONTROL_STEP_LIMITS[suite]
-                client = LiberoClient(
-                    suite=suite, task_id=task_id, init_state_id=init_state_id, base_url=args.env_url,
-                )
-                environment = LiberoEnvironment(
-                    client=client,
-                    system_prompt=format_system_prompt(None, control_step_limit),
-                    max_steps=None,
-                )
+                if args.env == "libero":
+                    limit = CONTROL_STEP_LIMITS[episode["suite"]]
+                    client = LiberoClient(
+                        **episode, base_url=args.env_url, max_control_steps=limit,
+                    )
+                    environment = LiberoEnvironment(
+                        client=client,
+                        system_prompt=LIBERO_SYSTEM_PROMPT.format(
+                            max_control_steps=limit,
+                        ),
+                    )
+                else:
+                    client = RoboDojoClient(**episode, base_url=args.env_url)
+                    environment = RoboDojoEnvironment(client=client, system_prompt=ROBODOJO_SYSTEM_PROMPT)
+                trace_path = run_directory / "traces" / f"{client.session_id}.jsonl"
                 session = AgentSession(
                     environment=environment,
                     compact_after_tokens=args.compact_after_tokens or None,
                 )
                 result = {
-                    "suite": suite,
-                    "task_id": task_id,
-                    "init_state_id": init_state_id,
+                    "env": args.env,
+                    **episode,
                     "session_id": client.session_id,
                     "success": False,
                     "steps": 0,
                     "control_steps": None,
                     "trace": str(trace_path.resolve()),
                 }
+                termination_reason = None
+                control_step_limit = None
                 try:
                     async with environment:
                         try:
                             runtime = AgentRuntime(backend=backend, session=session)
                             async with aclosing(runtime.run([])) as messages:
-                                async for message in messages:
+                                async for _ in messages:
                                     pass
                         finally:
                             # Save the final state before environment cleanup.
+                            observation = client.observation or {}
+                            termination_reason = observation.get("termination_reason")
+                            control_step_limit = observation.get("step_limit")
                             result.update(
                                 success=client.success,
                                 steps=environment.step_index,
-                                control_steps=(client.observation or {}).get("control_steps"),
+                                control_steps=observation.get("control_steps"),
+                                control_step_limit=control_step_limit,
                             )
+                            if args.env == "robodojo":
+                                result.update(client.metadata)
                             with trace_path.open("x", encoding="utf-8") as trace:
-                                for message in session.history.messages:
+                                for message in session.history:
                                     trace.write(json.dumps(message, ensure_ascii=False) + "\n")
                 except Exception as error:
                     result["error"] = f"{type(error).__name__}: {error}".replace(args.api_key, "<redacted>")
@@ -163,7 +240,13 @@ async def evaluate(args: argparse.Namespace) -> None:
                     result["stop_reason"] = "error"
                 elif result["success"]:
                     result["stop_reason"] = "success"
-                elif result["control_steps"] is not None and result["control_steps"] >= control_step_limit:
+                elif termination_reason:
+                    result["stop_reason"] = termination_reason
+                elif (
+                    control_step_limit is not None
+                    and result["control_steps"] is not None
+                    and result["control_steps"] >= control_step_limit
+                ):
                     result["stop_reason"] = "control_step_limit"
                 else:
                     result["stop_reason"] = "environment_done"
@@ -171,13 +254,18 @@ async def evaluate(args: argparse.Namespace) -> None:
                 result["seconds"] = time.monotonic() - started
                 return result
 
-        pending = [run_episode(suite, task_id, init_state_id) for suite, task_id, init_state_id in episodes]
-        for future in asyncio.as_completed(pending):
-            result = await future
-            # Save each result immediately so partial runs remain available.
-            with (run_directory / "episodes.jsonl").open("a", encoding="utf-8") as records:
-                records.write(json.dumps(result, ensure_ascii=False) + "\n")
-            print(json.dumps(result, ensure_ascii=False), flush=True)
+        pending = [asyncio.create_task(run_episode(episode)) for episode in remaining]
+        try:
+            for future in asyncio.as_completed(pending):
+                result = await future
+                # Save each result immediately so partial runs remain available.
+                with (run_directory / "episodes.jsonl").open("a", encoding="utf-8") as records:
+                    records.write(json.dumps(result, ensure_ascii=False) + "\n")
+                print(json.dumps(result, ensure_ascii=False), flush=True)
+        finally:
+            for future in pending:
+                future.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
 
 
 if __name__ == "__main__":

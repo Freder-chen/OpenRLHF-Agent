@@ -1,24 +1,26 @@
 # Math examples
 
-This directory contains math inference, evaluation, and training examples for `Qwen3-4B-Thinking-2507`.
+Math inference, evaluation, and training for `Qwen3-4B-Thinking-2507`.
 
 ## Inference
 
-Start a compatible vLLM server on port 8009, then run:
+With a vLLM server on port 8009:
 
 ```bash
-python examples/math/runtime_demo.py
+python -m examples.math.runtime_demo
 ```
 
-Evaluate a Hugging Face dataset containing `problem` and `answer` columns:
+Evaluate a Hugging Face dataset with `problem` and `answer` columns:
 
 ```bash
-python examples/math/eval.py MathArena/apex_2025
+python -m examples.math.eval --dataset MathArena/apex_2025
 ```
+
+Both commands take `--model` (default `qwen3`), `--base-url` (default `http://127.0.0.1:8009`), and `--api-key`.
 
 ## OpenRLHF training
 
-Install the project and OpenRLHF, adjust the model and dataset paths in `openrlhf/train.sh`, then run:
+Install, set the model and dataset paths in `openrlhf/train.sh`, then run:
 
 ```bash
 python -m pip install -e .
@@ -28,7 +30,7 @@ bash examples/math/openrlhf/train.sh
 
 ## VIME training
 
-The VIME example uses one 8-GPU node for Megatron training and one 8-GPU node for rollout. The scripts expect VIME at `/root/vime` and Megatron at `/root/Megatron-LM-vime`.
+Uses one 8-GPU node for Megatron training and one for rollout. Set paths in `vime/prepare.sh` and `vime/train.sh`, then:
 
 ```bash
 conda activate vime

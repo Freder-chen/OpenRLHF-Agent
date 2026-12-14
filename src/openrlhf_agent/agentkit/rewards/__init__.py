@@ -1,5 +1,11 @@
-"""Reward strategy helpers."""
+"""Process and result rewards, combined by RewardPipeline."""
 
 from .pipeline import RewardPipeline
-from .process_rewards import ProcessReward, ToolCallPenalty, ToolFormatReward
-from .result_rewards import ResultReward
+from .process import ProcessReward, ToolCallPenalty, ToolFormatReward
+from .result import (
+    GRMJudgeReward,
+    MatchingReward,
+    MathMatchingReward,
+    ResultReward,
+    SearchMatchingReward,
+)

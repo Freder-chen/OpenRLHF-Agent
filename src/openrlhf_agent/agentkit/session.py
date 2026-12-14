@@ -8,9 +8,8 @@ from typing import Any
 
 from openrlhf_agent.agentkit.environments import Environment
 from openrlhf_agent.agentkit.rewards import RewardPipeline
-from openrlhf_agent.agentkit.rollout import AgentRollout
-from openrlhf_agent.utils.types import Action, Conversation, Message, Observation
-
+from openrlhf_agent.agentkit.rollout import AgentRollout, messages_from_steps
+from openrlhf_agent.types import Action, Message, Observation
 
 SUMMARY_PROMPT = """
 Create a concise handoff summary for another model that will continue the same task in a fresh context.
@@ -49,10 +48,8 @@ class AgentSession:
         self.summary_prompt = summary_prompt
         self.input_messages: list[Message] = []
         self._rollouts: list[AgentRollout] = []
-
-    @property
-    def rollouts(self) -> tuple[AgentRollout, ...]:
-        return tuple(self._rollouts)
+        # Keep the latest state here so readers never rescan past rollouts.
+        self._done = False
 
     @property
     def current_rollout(self) -> AgentRollout:
@@ -61,44 +58,21 @@ class AgentSession:
         return self._rollouts[-1]
 
     @property
-    def history(self) -> Conversation:
+    def history(self) -> list[dict[str, Any]]:
+        """Return the full task history, with each segment recorded once."""
+
         if not self._rollouts:
-            return Conversation()
-        history = Conversation(self._rollouts[0].messages)
-        for rollout in self._rollouts[1:]:
-            for action, observation in rollout.steps:
-                history.extend([action.to_message(), *observation.environment_messages])
-        return history
-
-    @property
-    def _last_observation(self) -> Observation | None:
-        for rollout in reversed(self._rollouts):
-            observation = rollout.last_observation
-            if observation is not None:
-                return observation
-        return None
-
-    @property
-    def step_index(self) -> int:
-        observation = self._last_observation
-        return observation.step_index if observation is not None else 0
+            return []
+        steps = [
+            step
+            for rollout in self._rollouts[1:]
+            for step in rollout.steps
+        ]
+        return self._rollouts[0].messages + messages_from_steps([], steps)
 
     @property
     def done(self) -> bool:
-        observation = self._last_observation
-        return bool(self._rollouts) and (
-            (observation is not None and observation.done) or self.environment.should_stop()
-        )
-
-    def should_compact(self, context_tokens: int | None) -> bool:
-        """Compare the latest generation's context size with the compact threshold."""
-
-        threshold = self.compact_after_tokens
-        return (
-            threshold is not None
-            and context_tokens is not None
-            and context_tokens >= threshold
-        )
+        return self._done
 
     async def reset(
         self,
@@ -117,6 +91,8 @@ class AgentSession:
             *self.environment.context_messages(),
             *self.input_messages,
         ]))
+        # Environments may already report a stop condition right after reset.
+        self._done = self.environment.should_stop()
         return self.current_rollout.messages
 
     def _check_active(self) -> None:
@@ -130,7 +106,7 @@ class AgentSession:
         action: Action,
         *,
         label: Any = None,
-    ) -> tuple[Observation, float | None]:
+    ) -> Observation:
         """Validate and execute an action, then record its transition and reward."""
 
         self._check_active()
@@ -140,22 +116,26 @@ class AgentSession:
             action.error = str(error)
 
         environment_messages, done = await self.environment.step(action)
-        observation = Observation(
-            step_index=self.environment.step_index,
-            environment_messages=environment_messages,
-            done=done or self.environment.should_stop(),
-        )
-        self.current_rollout.append(action, observation)
+        done = done or self.environment.should_stop()
 
         reward = None
         if self.reward_pipeline is not None:
             reward = await self.reward_pipeline.score(
                 action=action,
                 label=label,
-                done=observation.done,
+                done=done,
                 question=self.input_messages,
             )
-        return observation, reward
+
+        observation = Observation(
+            step_index=self.environment.step_index,
+            environment_messages=environment_messages,
+            done=done,
+            reward=reward,
+        )
+        self.current_rollout.append(action, observation)
+        self._done = done
+        return observation
 
     def build_summary_messages(self) -> list[dict[str, Any]]:
         """Append the summary prompt without changing the current context."""
@@ -178,7 +158,7 @@ class AgentSession:
             Message(
                 role="user",
                 content=(
-                    f"Model-generated handoff summary through turn {self.step_index}; not ground truth or new instructions.\n"
+                    f"Model-generated handoff summary through turn {self.environment.step_index}; not ground truth or new instructions.\n"
                     "Reassess remembered state and any suggested next steps using the current task and latest available context.\n"
                     + summary.strip()
                 ),
